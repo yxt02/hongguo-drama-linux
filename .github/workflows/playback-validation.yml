@@ -15,30 +15,12 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node scripts/probe-hongguo-episode.cjs
-      - name: Test upstream Linux alternative on the exact episodes
+      - name: Test App source from published upstream 8.5
         shell: bash
         run: |
           set -eu
-          git clone --quiet --depth 1 https://github.com/beilunyang/openhongguo.git "$RUNNER_TEMP/community"
-          git -C "$RUNNER_TEMP/community" rev-parse HEAD
-          (cd "$RUNNER_TEMP/community" && go build -o "$RUNNER_TEMP/ohg" ./cmd/ohg)
-          export OHG_CONFIG_DIR="$RUNNER_TEMP/isolated"
-          for ep in 92 93; do
-            if timeout 35s "$RUNNER_TEMP/ohg" play 7703131459510340633 --episode "$ep" --json >"$RUNNER_TEMP/model" 2>"$RUNNER_TEMP/error"; then
-              echo "community-sdk episode=$ep status=success"
-            else
-              if grep -qiE 'limit|too many|429' "$RUNNER_TEMP/error"; then
-                echo "community-sdk episode=$ep status=rate-limited"
-                break
-              elif grep -qiE 'empty|空' "$RUNNER_TEMP/error"; then
-                echo "community-sdk episode=$ep status=empty"
-              elif grep -qiE 'denied|403|401|blocked|forbidden' "$RUNNER_TEMP/error"; then
-                echo "community-sdk episode=$ep status=rejected"
-                break
-              else
-                echo "community-sdk episode=$ep status=unavailable"
-              fi
-            fi
-          done
-          rm -f "$RUNNER_TEMP/model" "$RUNNER_TEMP/error"
+          upstream="$RUNNER_TEMP/upstream"
+          git init --quiet "$upstream"
+          git -C "$upstream" fetch --quiet --depth 1 https://github.com/jackotom/hongguo-drama.git d71d6472056969493a2aedff05d5e8662369efbe
+          git -C "$upstream" checkout --quiet --detach FETCH_HEAD
+          NODE_PATH="$GITHUB_WORKSPACE/node_modules" node scripts/probe-upstream-episode.mjs "$upstream"
