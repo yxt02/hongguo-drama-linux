@@ -91,6 +91,11 @@ function checkPlaybackV5Envelope() {
   // SHA-256 of the independent synthetic x-medusa wire fixture in hongguoTV PR #122.
   assert.equal(crypto.createHash('sha256').update(value).digest('hex'),
     '34e28e564fc7b3e9dae89e335b0c2abd159f642fd8db3ec50ad219ce4795b21f');
+  const preloadValue = medusa(queryHash, hashF13(queryHash, bodyHash, ts), ts,
+    Object.fromEntries(signer.searchParams), 312, now, true);
+  // Same synthetic inputs passed through the v5 signer in jackotom/hongguo-drama 8.5.
+  assert.equal(crypto.createHash('sha256').update(preloadValue).digest('hex'),
+    '36b7ca75b98eb02b90cdd8a04afa37fd747a7428b6fdf22ce8033c91e1138571');
 }
 
 (async () => {
