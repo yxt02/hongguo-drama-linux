@@ -21,6 +21,7 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
   let cases = process.env.HONGGUO_LIVE_CASES ? JSON.parse(process.env.HONGGUO_LIVE_CASES) : [knownEpisode];
   if (lateEpisodes && !process.env.HONGGUO_LIVE_CASES) {
     const series = [
+      { seriesId: '7709026424497130521', episodeNumbers: [18], quality: '1080p' },
       { seriesId: '7703131459510340633', episodeNumbers: [92, 93], quality: '1080p' },
       { seriesId: '7690112243203050521', episodeNumbers: [6, 12], quality: 'auto' },
       { seriesId: '7516411117833292825', episodeNumbers: [6], quality: '1080p' },
@@ -81,15 +82,26 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
       const sample = { series: selected.seriesId, episode: selected.vidIndex, requestedQuality: quality };
       const appSource = req('./src/native/app-source');
       const verifyRecovery = lateEpisodes && index === 0;
-      const source = await provider.fetchPlayUrlSingle(selected.vid, selected.seriesId,
-        { quality, force: true, contentType: selected.contentType });
+      const verifyVideoTab = selected.seriesId === '7709026424497130521' && selected.vidIndex === 18;
+      const primary = appSource.fetchCurrentAppPlayUrl;
+      let source;
+      try {
+        if (verifyVideoTab) appSource.fetchCurrentAppPlayUrl = async () => {
+          throw Object.assign(new Error('Simulated empty primary lookup for episode 18'), { code: 'EMPTY_RESPONSE' });
+        };
+        source = await provider.fetchPlayUrlSingle(selected.vid, selected.seriesId,
+          { quality, force: true, contentType: selected.contentType });
+      } finally {
+        appSource.fetchCurrentAppPlayUrl = primary;
+      }
       console.log(JSON.stringify({ stage: 'source-health', passed: !!source.url,
         ...sample, source: source.source || 'app', route: source.sourceProvider, width: source.width, height: source.height, codec: source.codec,
         attempts: source.attempts || [], failures: (source.sources || []).map(item => ({ source: item.source, code: item.code })) }));
       assert.ok(source.url, source.error || 'source-health failed');
+      if (verifyVideoTab) assert.equal(source.sourceProvider, 'app-video-tab-upstream');
       if (lateEpisodes) {
         assert.equal(source.source, 'app');
-        assert.ok(['app-current', 'app-video-tab', 'app-preload-backup', 'app-player', 'app-legacy'].includes(source.sourceProvider));
+        assert.ok(['app-current', 'app-video-tab-upstream', 'app-video-tab', 'app-preload-backup', 'app-player', 'app-legacy'].includes(source.sourceProvider));
         assert.ok(Math.min(source.width, source.height) >= 720, 'Expected an App HD source for the later episode');
       }
       const result = await handlers['prepare-online-play']({}, { ...selected, quality, disk: true, requestId });
@@ -127,7 +139,7 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
         hongguoInfo: { vid: selected.vid, vid_index: selected.vidIndex, series_id: selected.seriesId,
           series_title: 'live-check', content_type: selected.contentType } };
       vm.runInContext('downloadTasks = [liveTask]', context);
-      const appRoutes = ['fetchCurrentAppPlayUrl', 'fetchVideoTabPlayUrl', 'fetchBackupPreloadPlayUrl',
+      const appRoutes = ['fetchCurrentAppPlayUrl', 'fetchUpstreamVideoTabPlayUrl', 'fetchVideoTabPlayUrl', 'fetchBackupPreloadPlayUrl',
         'fetchAppPlayerPlayUrl', 'fetchAppPlayUrl'];
       const previous = appRoutes.map(route => appSource[route]);
       try {

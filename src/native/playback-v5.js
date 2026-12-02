@@ -219,16 +219,16 @@ function preloadMedusaEnvironment(who) {
   return proto([[6,'v04.10.03.04-bugfix'], [8,who.channel], [12,device], [14,who.version_name]]);
 }
 
-function medusa(query, f13, ts, who, field21, now, preloadEnvelope = false) {
-  // The working preload request in jackotom/hongguo-drama 8.5 uses this envelope.
-  const flags = preloadEnvelope ? Buffer.alloc(8) : Buffer.from('4480000000000000', 'hex');
-  const counters = preloadEnvelope ? [[1,1,'sint'], [2,1,'sint'], [3,1,'sint'], [5,1,'sint']]
+function medusa(query, f13, ts, who, field21, now, compactEnvelope = false) {
+  // The preload and video-tab requests in jackotom/hongguo-drama 8.5 use this envelope.
+  const flags = compactEnvelope ? Buffer.alloc(8) : Buffer.from('4480000000000000', 'hex');
+  const counters = compactEnvelope ? [[1,1,'sint'], [2,1,'sint'], [3,1,'sint'], [5,1,'sint']]
     : [[1,305,'sint'], [2,4,'sint'], [3,694367,'sint'], [5,1621072674,'sint']];
-  const env = preloadEnvelope ? preloadMedusaEnvironment(who) : medusaEnvironment(ts, who, now);
+  const env = compactEnvelope ? preloadMedusaEnvironment(who) : medusaEnvironment(ts, who, now);
   const message = proto([[1,MAGIC], [2,5,'sint'], [3,random32(),'sint'], [4,'8662'], [5,who.device_id],
     [6,'646637794'], [7,who.version_name], [8,'v04.10.03-ml-android'], [9,0x040a0300,'sint'],
     [10,flags], [12,ts,'sint'], [13,f13], [14,query.subarray(0,6)],
-    [15,proto(counters)], [16,preloadEnvelope ? '' : PROCESS_TOKEN],
+    [15,proto(counters)], [16,compactEnvelope ? '' : PROCESS_TOKEN],
     [17,ts,'sint'], [20,'none'], [21,field21,'sint'], [23,env],
     [24,'{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}']]);
   const nonce = random32(), high = (nonce >>> 16) & 255;
@@ -301,7 +301,7 @@ function validatedValues(values) {
 
 function signPlaybackV5(input) {
   if (!plainObject(input)) throw new TypeError('V5 signing options are required');
-  const { base, values, body, now = Date.now(), field21 = 377, preloadEnvelope = false } = input;
+  const { base, values, body, now = Date.now(), field21 = 377, compactEnvelope = false } = input;
   if (typeof base !== 'string' || base.length > 8192 || /[\s?#]/.test(base)) throw new TypeError('V5 base must be an HTTPS URL without query or fragment');
   let parsed;
   try { parsed = new URL(base); } catch { throw new TypeError('V5 base must be a valid HTTPS URL'); }
@@ -326,7 +326,7 @@ function signPlaybackV5(input) {
     if (branch(queryHash, bodyHash, ts) !== 12) continue;
     const f13 = hashF13(queryHash, bodyHash, ts);
     return { url: `${parsed.href}?${query}`, headers: {
-      'x-khronos': String(ts), 'x-helios': helios(ts), 'x-medusa': medusa(queryHash, f13, ts, who, field21, now, preloadEnvelope),
+      'x-khronos': String(ts), 'x-helios': helios(ts), 'x-medusa': medusa(queryHash, f13, ts, who, field21, now, compactEnvelope),
       ...(hasBody ? { 'x-ss-stub': bodyHash.toString('hex').toUpperCase() } : {}),
     } };
   }

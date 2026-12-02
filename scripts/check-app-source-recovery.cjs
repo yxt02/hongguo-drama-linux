@@ -193,6 +193,21 @@ function checkPlaybackV5Envelope() {
   assert.equal(tabSource.sourceProvider, 'app-video-tab');
   assert.equal(tabSource.url, plain.main_url);
   assert.deepEqual(tabHosts, ['api5-normal-sinfonlineb.fqnovel.com', 'api5-normal-hl.fqnovel.com']);
+  const upstreamTab = load(async config => {
+    const url = new URL(config.url);
+    assert.equal(url.hostname, 'api5-normal-sinfonlineb.fqnovel.com');
+    assert.equal(url.pathname, '/reading/bookapi/video_tab/multi_video_model/v1/');
+    assert.equal(url.searchParams.get('video_id'), vid);
+    assert.equal(url.searchParams.get('version_code'), '74332');
+    assert.equal(url.searchParams.get('channel'), 'vivo_8662_64');
+    assert.equal(config.method, 'GET');
+    assert.equal(config.headers['User-Agent'], 'okhttp/4.12.0');
+    assert.equal(config.headers['x-ss-stub'], undefined);
+    return inlineResponse([plain]);
+  });
+  const upstreamSource = await upstreamTab.fetchUpstreamVideoTabPlayUrl(vid, { quality: '1080p' });
+  assert.equal(upstreamSource.sourceProvider, 'app-video-tab-upstream');
+  assert.equal(upstreamSource.url, plain.main_url);
   let tabCalls = 0;
   const throttledTab = load(async () => { tabCalls++; return { status: 200, headers: { 'retry-after': '30' }, data: '' }; });
   await assert.rejects(throttledTab.fetchVideoTabPlayUrl(vid), error => error.code === 'RATE_LIMITED');

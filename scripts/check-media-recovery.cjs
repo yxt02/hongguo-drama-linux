@@ -74,6 +74,21 @@ function load(fetchPlayUrlSingle, overrides = {}) {
     const h=harness(async()=>{ lookups++; return first; }); const t=task('backup');
     await h.context.executeHongguoDownload(t); assert.equal(t.status,'completed',t.error); assert.equal(lookups,1);
   });
+  await check('after both CDN addresses fail the next lookup prefers a different App route', async () => {
+    const primary = { ...info('/missing'), sourceProvider: 'app-current' };
+    primary.variants = [{ ...primary }, { ...primary, url: base + '/html' }];
+    const backup = { ...info('/ok'), sourceProvider: 'app-video-tab-upstream' };
+    let lookups = 0;
+    const h = harness(async (_vid, _series, options) => {
+      lookups++;
+      return options.deferRoutes.includes('app-current') ? backup : primary;
+    });
+    const t = task('rotate-route');
+    await h.context.executeHongguoDownload(t);
+    assert.equal(t.status, 'completed', t.error);
+    assert.equal(fs.readFileSync(t.savePath, 'utf8'), 'complete-media');
+    assert.equal(lookups, 2);
+  });
   await check('empty source is refreshed during playback preparation',async()=>{
     let lookups=0; const h=harness(async()=>++lookups===1?{url:null,code:'SOURCE_UNAVAILABLE',error:'temporary'}:info('/ok'));
     const p=await h.handlers['prepare-online-play']({}, {vid:'11',seriesId:'1'});
