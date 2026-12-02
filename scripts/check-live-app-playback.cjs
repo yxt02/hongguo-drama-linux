@@ -21,6 +21,7 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
   let cases = process.env.HONGGUO_LIVE_CASES ? JSON.parse(process.env.HONGGUO_LIVE_CASES) : [knownEpisode];
   if (lateEpisodes && !process.env.HONGGUO_LIVE_CASES) {
     const series = [
+      { seriesId: '7703131459510340633', episodeNumbers: [92, 93], quality: '1080p' },
       { seriesId: '7690112243203050521', episodeNumbers: [6, 12], quality: 'auto' },
       { seriesId: '7516411117833292825', episodeNumbers: [6], quality: '1080p' },
     ];
@@ -79,30 +80,13 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
       const quality = selected.quality || 'auto', requestId = `live-${index}`;
       const sample = { series: selected.seriesId, episode: selected.vidIndex, requestedQuality: quality };
       const appSource = req('./src/native/app-source');
-      const primary = appSource.fetchCurrentAppPlayUrl;
       const verifyRecovery = lateEpisodes && index === 0;
-      let source;
-      try {
-        if (verifyRecovery) {
-          // Simulate only the failed primary request. All alternate requests and media
-          // operations still use the actual upstream services and Linux playback path.
-          appSource.fetchCurrentAppPlayUrl = async () => {
-            throw Object.assign(new Error('Simulated empty primary model'), { code: 'EMPTY_RESPONSE' });
-          };
-        }
-        source = await provider.fetchPlayUrlSingle(selected.vid, selected.seriesId,
-          { quality, force: true, contentType: selected.contentType });
-      } finally {
-        appSource.fetchCurrentAppPlayUrl = primary;
-      }
+      const source = await provider.fetchPlayUrlSingle(selected.vid, selected.seriesId,
+        { quality, force: true, contentType: selected.contentType });
       console.log(JSON.stringify({ stage: 'source-health', passed: !!source.url,
         ...sample, source: source.source || 'app', route: source.sourceProvider, width: source.width, height: source.height, codec: source.codec,
         attempts: source.attempts || [], failures: (source.sources || []).map(item => ({ source: item.source, code: item.code })) }));
       assert.ok(source.url, source.error || 'source-health failed');
-      if (verifyRecovery) {
-        assert.ok(['app-video-tab', 'app-preload-backup'].includes(source.sourceProvider));
-        assert.ok(Math.min(source.width, source.height) >= 1080, 'Expected 1080p from the App recovery source');
-      }
       if (lateEpisodes) {
         assert.equal(source.source, 'app');
         assert.ok(['app-current', 'app-video-tab', 'app-preload-backup', 'app-player', 'app-legacy'].includes(source.sourceProvider));

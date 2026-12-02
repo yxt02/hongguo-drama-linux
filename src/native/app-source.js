@@ -167,15 +167,15 @@ function currentPlaybackRequest(identity, videoId, endpoint, contentType) {
             use_os_player: false, use_server_dns: false, video_platform: 1024 },
         mixed_video_id_map: { [contentType]: [String(videoId)] },
         dr_scene: 'preload',
-    });
+    }, { preloadEnvelope: endpoint === PRELOAD_API });
 }
 
-function signCurrentAppRequest(identity, endpoint, payload) {
+function signCurrentAppRequest(identity, endpoint, payload, signingOptions = {}) {
     const body = gzipSync(Buffer.from(JSON.stringify(payload)));
     const signed = signPlaybackV5({
         base: endpoint,
         values: currentAppValues(identity),
-        body, now: Date.now(), field21: 312,
+        body, now: Date.now(), field21: 312, ...signingOptions,
     });
     return { ...signed, body, method: 'POST', headers: { ...signed.headers,
         'User-Agent': 'okhttp/4.12.0', Accept: 'application/json',
