@@ -448,6 +448,80 @@ function fetchBackupPreloadPlayUrl(vid, options = {}) {
     return fetchSignedAppModel(vid, options, BACKUP_PRELOAD_API, 3500, 'app-preload-backup');
 }
 
+let sdkClient, sdkRequestScope;
+
+async function sdkTransport(request) {
+    const url = checkedUrl(request.url, ['fqnovel.com', 'snssdk.com']);
+    const scope = sdkRequestScope.getStore();
+    if (scope?.refusal) throw scope.refusal;
+    const signal = scope?.signal;
+    const response = await require('axios')({
+        url, method: request.method || 'GET', headers: { ...request.headers, 'Accept-Encoding': 'gzip' },
+        data: request.body?.length ? Buffer.from(request.body) : undefined,
+        signal, timeout: 6000, maxRedirects: 0, maxContentLength: 8 * 1024 * 1024,
+        responseType: 'arraybuffer', transformResponse: [data => data],
+        decompress: false, validateStatus: () => true,
+    });
+    if ([401, 403, 429].includes(response.status) || response.headers?.['retry-after']) {
+        // Never move an explicit denial or rate limit onto another playback route.
+        const error = Object.assign(new Error('App SDK 请求被限制'), { status: response.status, code: 'RATE_LIMITED' });
+        if (scope) scope.refusal = error;
+        throw error;
+    }
+    const headers = {}, cookies = {};
+    for (const [name, raw] of Object.entries(response.headers || {})) {
+        if (name === 'set-cookie') {
+            for (const line of Array.isArray(raw) ? raw : [raw]) {
+                const pair = String(line || '').split(';', 1)[0];
+                const separator = pair.indexOf('=');
+                if (separator > 0) cookies[pair.slice(0, separator).trim()] = pair.slice(separator + 1).trim();
+            }
+        } else if (name !== 'cookie' && raw !== undefined) {
+            headers[name] = String(Array.isArray(raw) ? raw[0] : raw);
+        }
+    }
+    return { status: response.status, headers, cookies, body: new Uint8Array(Buffer.from(response.data || [])) };
+}
+
+async function fetchSdkAppPlayUrl(vid, options = {}) {
+    normalizeDownloadQuality(options.quality);
+    vid = String(vid || '');
+    if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
+    const signal = AbortSignal.timeout(Math.max(0, Math.min(7000, (options.deadline ?? Infinity) - Date.now())));
+    const scope = { signal };
+    sdkRequestScope ||= new (require('node:async_hooks').AsyncLocalStorage)();
+    sdkClient ||= import('openhongguo').then(({ createClient, memoryProfileStore }) =>
+        createClient({ transport: sdkTransport, profile: memoryProfileStore(), retryAttempts: 1, deviceResets: 0 }))
+        .catch(error => { sdkClient = undefined; throw error; });
+    let result;
+    try {
+        const client = await sdkClient;
+        signal.throwIfAborted();
+        result = await sdkRequestScope.run(scope, () => client.resolvePlayback(vid));
+    } catch (error) {
+        if (signal.aborted) throw Object.assign(new Error('App SDK 请求超时'), { code: 'ETIMEDOUT' });
+        if (scope.refusal) throw scope.refusal;
+        const received = String(error.code || '').toUpperCase();
+        const code = ['ANONYMOUS_LIMITED', 'RATE_LIMITED'].includes(received) ? 'RATE_LIMITED'
+            : received === 'DEVICE_REJECTED' ? 'BUSINESS_REJECTED' : 'MISSING_MODEL';
+        throw Object.assign(new Error('App SDK 未返回本集播放信息'), { code });
+    }
+    const playback = result?.playback;
+    if (String(playback?.episode_id) !== vid) {
+        throw Object.assign(new Error('App SDK 返回的分集与请求不一致'), { code: 'MISSING_MODEL' });
+    }
+    const key = result?.contentKey?.key || '';
+    if ((playback.protected || key) && !/^[a-f0-9]{32}$/i.test(key)) {
+        throw Object.assign(new Error('App SDK 返回的媒体信息不完整'), { code: 'INVALID_RESPONSE' });
+    }
+    const rows = Array.isArray(playback.streams) ? playback.streams : [];
+    const video_list = rows.filter(item => item && !item.dash && !item.hls)
+        .map(item => ({ main_url: item.url, backup_url: item.backup_url, codec_type: item.codec,
+            width: item.width, height: item.height, definition: item.definition || item.quality }));
+    return parsePlaybackStreams({ video_list }, vid, { ...options, current: true, sourceProvider: 'app-sdk' },
+        false, false, key || null);
+}
+
 async function fetchVideoTabPlayUrl(vid, options = {}) {
     normalizeDownloadQuality(options.quality);
     vid = String(vid || '');
@@ -535,7 +609,7 @@ async function resolvePlaybackModel(entry, vid, options, deadline, signal) {
     }
 }
 
-function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetadata = inline) {
+function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetadata = inline, verifiedContentKey = null) {
     const requestedQuality = normalizeDownloadQuality(options.quality);
     if (!info) throw Object.assign(new Error('App 接口未返回本集片源模型'), { code: 'MISSING_MODEL' });
     const streams = Object.values(info?.video_list || {}).filter(item => item && (item.main_url || item.backup_url || item.backup_url_1 || Array.isArray(item.backup_url_list))).map(item => {
@@ -590,7 +664,7 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
                         ? decryptSpadeUrl(candidate, Buffer.from(info.key_seed, 'base64'))
                         : cleanUrl(candidate);
                     const url = checkedUrl(media, ['qznovelvod.com', 'fqnovelvod.com', 'douyinvod.com']);
-                    const contentKey = key ? key.toString('hex') : null;
+                    const contentKey = key ? key.toString('hex') : verifiedContentKey;
                     const identity = `${url}:${contentKey || ''}`;
                     if (seen.has(identity)) continue;
                     seen.add(identity);
@@ -609,4 +683,4 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
         : Object.assign(new Error('本集片源地址或密钥无法解析'), { code: 'INVALID_RESPONSE', missingEncryptionMetadata });
 }
 
-module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchBackupPreloadPlayUrl, fetchVideoTabPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchBackupPreloadPlayUrl, fetchSdkAppPlayUrl, fetchVideoTabPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };

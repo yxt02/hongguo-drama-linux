@@ -29,7 +29,8 @@
   },
   "dependencies": {
     "anime4k-webgpu": "1.0.0",
-    "axios": "1.20.0"
+    "axios": "1.20.0",
+    "openhongguo": "0.4.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
