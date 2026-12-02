@@ -677,6 +677,7 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
       const app = require('./app-source');
       const routes = [
         ['app-current', app.fetchCurrentAppPlayUrl],
+        ['app-preload-compat', app.fetchCompatPreloadPlayUrl],
         ['app-video-tab', app.fetchVideoTabPlayUrl],
         ['app-preload-backup', app.fetchBackupPreloadPlayUrl],
         ['app-player', app.fetchAppPlayerPlayUrl],

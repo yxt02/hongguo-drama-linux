@@ -168,6 +168,33 @@ function checkPlaybackV5Envelope() {
     return { status: 200, headers: {}, data: { data: { '1001': { [vid]: { video_model: { video_list: [plain] } } } } } };
   });
   assert.equal((await contentType.fetchCurrentAppPlayUrl(vid, { contentType: '1001' })).url, plain.main_url);
+  const preloadHosts = [];
+  const compat = load(async config => {
+    const url = new URL(config.url);
+    preloadHosts.push(url.hostname);
+    assert.equal(url.pathname, '/novel/player/multi_video_model/preload/v1');
+    assert.equal(url.searchParams.get('device_id'), '1000000000000001');
+    assert.equal(url.searchParams.get('iid'), '1000000000000002');
+    assert.equal(url.searchParams.get('klink_egdi'), null);
+    assert.equal(config.method, 'POST');
+    assert.equal(config.headers['Content-Encoding'], undefined);
+    assert.equal(config.headers['x-medusa'], undefined);
+    assert.equal(config.headers.Cookie, undefined);
+    const body = JSON.parse(config.data);
+    assert.equal(body.dr_scene, 'preload');
+    assert.equal(body.biz_param.device_level, 3);
+    assert.deepEqual(body.mixed_video_id_map, { '1001': [vid] });
+    if (preloadHosts.length === 1) return { status: 200, headers: {}, data: '' };
+    return inlineResponse([plain]);
+  });
+  const compatSource = await compat.fetchCompatPreloadPlayUrl(vid, { quality: '1080p', contentType: '1001' });
+  assert.equal(compatSource.sourceProvider, 'app-preload-compat');
+  assert.equal(compatSource.url, plain.main_url);
+  assert.deepEqual(preloadHosts, ['api5-normal-sinfonlineb.fqnovel.com', 'api5-normal-sinfonlinec.fqnovel.com']);
+  let deniedPreloadCalls = 0;
+  const deniedPreload = load(async () => { deniedPreloadCalls++; return { status: 429, headers: {}, data: '' }; });
+  await assert.rejects(deniedPreload.fetchCompatPreloadPlayUrl(vid), error => error.status === 429);
+  assert.equal(deniedPreloadCalls, 1);
   const tabHosts = [];
   const tab = load(async config => {
     const url = new URL(config.url);

@@ -100,12 +100,12 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
         attempts: source.attempts || [], failures: (source.sources || []).map(item => ({ source: item.source, code: item.code })) }));
       assert.ok(source.url, source.error || 'source-health failed');
       if (verifyRecovery) {
-        assert.ok(['app-video-tab', 'app-preload-backup'].includes(source.sourceProvider));
+        assert.equal(source.sourceProvider, 'app-preload-compat', 'Expected the migrated App preload route to recover playback');
         assert.ok(Math.min(source.width, source.height) >= 1080, 'Expected 1080p from the App recovery source');
       }
       if (lateEpisodes) {
         assert.equal(source.source, 'app');
-        assert.ok(['app-current', 'app-video-tab', 'app-preload-backup', 'app-player', 'app-legacy'].includes(source.sourceProvider));
+        assert.ok(['app-current', 'app-preload-compat', 'app-video-tab', 'app-preload-backup', 'app-player', 'app-legacy'].includes(source.sourceProvider));
         assert.ok(Math.min(source.width, source.height) >= 720, 'Expected an App HD source for the later episode');
       }
       const result = await handlers['prepare-online-play']({}, { ...selected, quality, disk: true, requestId });
@@ -143,7 +143,7 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
         hongguoInfo: { vid: selected.vid, vid_index: selected.vidIndex, series_id: selected.seriesId,
           series_title: 'live-check', content_type: selected.contentType } };
       vm.runInContext('downloadTasks = [liveTask]', context);
-      const appRoutes = ['fetchCurrentAppPlayUrl', 'fetchVideoTabPlayUrl', 'fetchBackupPreloadPlayUrl',
+      const appRoutes = ['fetchCurrentAppPlayUrl', 'fetchCompatPreloadPlayUrl', 'fetchVideoTabPlayUrl', 'fetchBackupPreloadPlayUrl',
         'fetchAppPlayerPlayUrl', 'fetchAppPlayUrl'];
       const previous = appRoutes.map(route => appSource[route]);
       try {

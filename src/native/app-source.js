@@ -17,6 +17,7 @@ const PROCESS_STARTED = Date.now();
 const VIDEO_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/';
 const PRELOAD_API = 'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1';
 const BACKUP_PRELOAD_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/preload/v1';
+const COMPAT_PRELOAD_HOSTS = ['api5-normal-sinfonlineb.fqnovel.com', 'api5-normal-sinfonlinec.fqnovel.com', 'api5-normal-lq.fqnovel.com'];
 const PLAYER_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1';
 const VIDEO_TAB_HOSTS = ['api5-normal-sinfonlineb.fqnovel.com', 'api5-normal-hl.fqnovel.com'];
 const VIDEO_DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_detail/v1/';
@@ -448,6 +449,57 @@ function fetchBackupPreloadPlayUrl(vid, options = {}) {
     return fetchSignedAppModel(vid, options, BACKUP_PRELOAD_API, 3500, 'app-preload-backup');
 }
 
+async function fetchCompatPreloadPlayUrl(vid, options = {}) {
+    normalizeDownloadQuality(options.quality);
+    vid = String(vid || '');
+    if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
+    const identity = await getPlaybackDevice(requestJson);
+    const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 6200);
+    const contentType = options.contentType === '1001' ? '1001' : '1004';
+    // Plain JSON preload protocol from kid941005/hongguo-web v0.14.29.
+    const query = pythonUrlEncode({
+        ...DEVICE, channel: 'oppo_8662_64', version_code: '71532', version_name: '7.1.5.32',
+        manifest_version_code: '71532', update_version_code: '71532', pv_player: '71532',
+        device_type: 'SM-N9860', device_brand: 'Samsung', os_api: '28', os_version: '9',
+        resolution: '900*1600', dpi: '320', dragon_device_type: 'pad',
+        iid: identity.iid, device_id: identity.device_id,
+    });
+    const body = JSON.stringify({
+        biz_param: { detail_page_version: 0, device_level: 3, disable_digg_stat: false,
+            need_all_video_definition: true, need_mp4_align: false, use_os_player: false,
+            use_server_dns: false, video_platform: 1024 },
+        dr_scene: 'preload',
+        mixed_video_id_map: { [contentType]: [vid] },
+    });
+    let lastError;
+    for (const host of COMPAT_PRELOAD_HOSTS) {
+        if (Date.now() >= deadline) break;
+        const url = `https://${host}/novel/player/multi_video_model/preload/v1?${query}`;
+        try {
+            return await readAppModel({
+                url, method: 'POST', body, headers: {
+                    'User-Agent': PLAYBACK_UA, Referer: 'https://novelquickapp.com/',
+                    'Content-Type': 'application/json', Accept: 'application/json',
+                },
+            }, vid, options, Math.min(deadline, Date.now() + 2400), 'app-preload-compat');
+        } catch (error) {
+            if (error.status === 404) {
+                lastError = Object.assign(new Error('App 预加载未返回本集播放信息'), { code: 'MISSING_MODEL' });
+                continue;
+            }
+            if (!isTransientModelFailure(error) && error.code !== 'MISSING_MODEL') throw error;
+            lastError = error;
+        }
+    }
+    throw lastError || Object.assign(new Error('App 片源请求超时'), { code: 'ETIMEDOUT' });
+}
+
+function isTransientModelFailure(error) {
+    return ['EMPTY_RESPONSE', 'ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'ENOTFOUND',
+        'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(error.code)
+        || (error.status >= 500 && error.status < 600);
+}
+
 async function fetchVideoTabPlayUrl(vid, options = {}) {
     normalizeDownloadQuality(options.quality);
     vid = String(vid || '');
@@ -456,14 +508,11 @@ async function fetchVideoTabPlayUrl(vid, options = {}) {
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 7000);
     const [primary, alternate] = VIDEO_TAB_HOSTS;
     try {
-        return await readSignedAppModel(videoTabRequest(identity, vid, primary), vid, options,
+        return await readAppModel(videoTabRequest(identity, vid, primary), vid, options,
             Math.min(deadline, Date.now() + 4000), 'app-video-tab');
     } catch (error) {
-        const transient = ['EMPTY_RESPONSE', 'ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'ENOTFOUND',
-            'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(error.code)
-            || (error.status >= 500 && error.status < 600);
-        if (!transient || deadline - Date.now() < 500) throw error;
-        return readSignedAppModel(videoTabRequest(identity, vid, alternate), vid, options, deadline, 'app-video-tab');
+        if (!isTransientModelFailure(error) || deadline - Date.now() < 500) throw error;
+        return readAppModel(videoTabRequest(identity, vid, alternate), vid, options, deadline, 'app-video-tab');
     }
 }
 
@@ -475,13 +524,13 @@ async function fetchSignedAppModel(vid, options, endpoint, timeout, sourceProvid
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + timeout);
     const contentType = options.contentType === '1001' ? '1001' : '1004';
     const signed = currentPlaybackRequest(identity, vid, endpoint, contentType);
-    return readSignedAppModel(signed, vid, options, deadline, sourceProvider);
+    return readAppModel(signed, vid, options, deadline, sourceProvider);
 }
 
-async function readSignedAppModel(signed, vid, options, deadline, sourceProvider) {
+async function readAppModel(request, vid, options, deadline, sourceProvider) {
     const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
     const contentType = options.contentType === '1001' ? '1001' : '1004';
-    const response = await requestJson(signed.url, { method: signed.method, headers: signed.headers, data: signed.body }, deadline, signal);
+    const response = await requestJson(request.url, { method: request.method, headers: request.headers, data: request.body }, deadline, signal);
     if (Number(response.code ?? response.Code ?? 0) !== 0) {
         throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
     }
@@ -609,4 +658,4 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
         : Object.assign(new Error('本集片源地址或密钥无法解析'), { code: 'INVALID_RESPONSE', missingEncryptionMetadata });
 }
 
-module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchBackupPreloadPlayUrl, fetchVideoTabPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchCompatPreloadPlayUrl, fetchAppPlayerPlayUrl, fetchBackupPreloadPlayUrl, fetchVideoTabPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
