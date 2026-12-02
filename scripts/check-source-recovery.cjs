@@ -46,6 +46,26 @@ function routeFixture() {
   return { ...native, state };
 }
 const checks = [
+  ['empty primary response uses the same-episode App video-tab route at the selected quality', async () => {
+    const tried = [];
+    const native = load('hongguo.js', { './app-source': {
+      async fetchCurrentAppPlayUrl() {
+        tried.push('current');
+        throw Object.assign(new Error('empty'), { code: 'EMPTY_RESPONSE' });
+      },
+      async fetchVideoTabPlayUrl(vid, options) {
+        tried.push('video-tab');
+        assert.equal(vid, '11');
+        assert.equal(options.quality, '1080p');
+        return { url: media('video-tab'), source: 'app', sourceProvider: 'app-video-tab' };
+      },
+      async fetchAppPlayUrl() { assert.fail('a working video-tab source ends lookup'); },
+    } });
+    const result = await native.fetchPlayUrlSingle('11', '1', { quality: '1080p' });
+    assert.equal(result.sourceProvider, 'app-video-tab');
+    assert.equal(result.attempts[0].code, 'EMPTY_RESPONSE');
+    assert.deepEqual(tried, ['current', 'video-tab']);
+  }],
   ['current App source wins, legacy is bounded, and an explicit denial ends the lookup', async () => {
     const calls = [];
     let currentError, playerError;

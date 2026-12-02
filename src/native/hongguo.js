@@ -665,6 +665,7 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
       const app = require('./app-source');
       const routes = [
         ['app-current', app.fetchCurrentAppPlayUrl],
+        ['app-video-tab', app.fetchVideoTabPlayUrl],
         ['app-player', app.fetchAppPlayerPlayUrl],
         ['app-legacy', app.fetchAppPlayUrl],
       ].filter(([, fetchModel]) => typeof fetchModel === 'function');

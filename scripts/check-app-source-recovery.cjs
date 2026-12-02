@@ -168,6 +168,32 @@ function checkPlaybackV5Envelope() {
     return { status: 200, headers: {}, data: { data: { '1001': { [vid]: { video_model: { video_list: [plain] } } } } } };
   });
   assert.equal((await contentType.fetchCurrentAppPlayUrl(vid, { contentType: '1001' })).url, plain.main_url);
+  const tabHosts = [];
+  const tab = load(async config => {
+    const url = new URL(config.url);
+    tabHosts.push(url.hostname);
+    assert.equal(url.pathname, '/reading/bookapi/video_tab/multi_video_model/v1/');
+    assert.equal(url.searchParams.get('version_code'), '74532');
+    assert.equal(url.searchParams.get('video_id'), vid);
+    assert.equal(url.searchParams.get('device_id'), '1000000000000001');
+    assert.equal(config.method, 'GET');
+    assert.equal(config.data, undefined);
+    assert.equal(config.headers['x-ss-stub'], undefined);
+    assert.equal(config.headers['Content-Encoding'], undefined);
+    assert.ok(config.headers['x-medusa']);
+    if (tabHosts.length === 1) throw Object.assign(new Error('fixture timed out'), { code: 'ETIMEDOUT' });
+    return { status: 200, headers: {}, data: { code: 0, data: { video_model_data: JSON.parse(inlineResponse([plain]).data).data } } };
+  });
+  const tabSource = await tab.fetchVideoTabPlayUrl(vid, { quality: '1080p' });
+  assert.equal(tabSource.sourceProvider, 'app-video-tab');
+  assert.equal(tabSource.url, plain.main_url);
+  assert.deepEqual(tabHosts, ['api5-normal-sinfonlineb.fqnovel.com', 'api5-normal-hl.fqnovel.com']);
+  let tabCalls = 0;
+  const throttledTab = load(async () => { tabCalls++; return { status: 200, headers: { 'retry-after': '30' }, data: '' }; });
+  await assert.rejects(throttledTab.fetchVideoTabPlayUrl(vid), error => error.code === 'RATE_LIMITED');
+  assert.equal(tabCalls, 1, 'the alternate host must honor an explicit backoff');
+  await assert.rejects(load(async () => inlineResponse([plain], '999')).fetchVideoTabPlayUrl(vid),
+    error => error.code === 'MISSING_MODEL');
   const identities = [{ device_id: '11', iid: '12', cdid: 'fixture' }, { device_id: '21', iid: '22', cdid: 'fixture' }];
   let recoverCalls = 0, renewals = 0;
   const recovery = load(async config => {
