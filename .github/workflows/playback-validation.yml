@@ -5,40 +5,14 @@ on:
 permissions:
   contents: read
 jobs:
-  live:
+  compare:
+    timeout-minutes: 5
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    env:
-      HONGGUO_LIVE_CASES: '[{"seriesId":"7709026424497130521","vid":"7709026439609535550","vidIndex":18,"quality":"1080p","source":"app"}]'
-      HONGGUO_LIVE_COMPAT: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Media tools
-        run: |
-          curl -fL --retry 2 --max-time 160 -o /tmp/base-bundle.tar.gz https://github.com/yxt02/hongguo-drama-linux/releases/download/v1.74.6-linux/hongguo-drama-1.74.6-linux-x64.tar.gz
-          python3 scripts/restore-linux-media.py /tmp/base-bundle.tar.gz
-          node scripts/setup-ffmpeg-linux.js
-      - run: timeout 210 node scripts/check-live-app-playback.cjs
-  alternate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Community SDK and upstream alternate routes
-        run: |
-          upstream="$RUNNER_TEMP/desktop"
-          git init --quiet "$upstream"
-          git -C "$upstream" fetch --quiet --depth 1 https://github.com/jackotom/hongguo-drama.git d71d6472056969493a2aedff05d5e8662369efbe
-          git -C "$upstream" checkout --quiet --detach FETCH_HEAD
-          npm install --prefix "$upstream" --no-save --ignore-scripts --no-audit --no-fund --omit=dev openhongguo@0.4.1
-          XDG_CONFIG_HOME="$RUNNER_TEMP/isolated" NODE_PATH="$GITHUB_WORKSPACE/node_modules" node scripts/probe-s4-alternates.cjs "$upstream"
+      - run: node scripts/probe-platform-cover.cjs
