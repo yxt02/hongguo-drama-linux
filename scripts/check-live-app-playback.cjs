@@ -18,6 +18,15 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
 (async () => {
   const lateEpisodes = process.env.HONGGUO_LIVE_LATE === '1';
   const provider = req('./src/native/hongguo');
+  if (lateEpisodes) {
+    const sdk = req('./src/native/app-source');
+    try {
+      const media = await sdk.fetchSdkAppPlayUrl(knownEpisode.vid, { quality: '1080p' });
+      console.log(JSON.stringify({ stage: 'sdk-diagnostic', provider: media.sourceProvider, width: media.width, height: media.height, passed: Boolean(media.url) }));
+    } catch (error) {
+      console.log(JSON.stringify({stage: 'sdk-diagnostic', passed: false, code: error.code, status: error.status }));
+    }
+  }
   let cases = process.env.HONGGUO_LIVE_CASES ? JSON.parse(process.env.HONGGUO_LIVE_CASES) : [knownEpisode];
   if (lateEpisodes && !process.env.HONGGUO_LIVE_CASES) {
     const series = [
