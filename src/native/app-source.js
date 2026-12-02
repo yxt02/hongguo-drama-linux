@@ -17,6 +17,7 @@ const PROCESS_STARTED = Date.now();
 const VIDEO_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/';
 const PRELOAD_API = 'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1';
 const PLAYER_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1';
+const VIDEO_TAB_HOSTS = ['api5-normal-sinfonlineb.fqnovel.com', 'api5-normal-hl.fqnovel.com'];
 const VIDEO_DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_detail/v1/';
 const VIDEO_UA = 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
 const SEARCH_API = 'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v';
@@ -172,18 +173,38 @@ function signCurrentAppRequest(identity, endpoint, payload) {
     const body = gzipSync(Buffer.from(JSON.stringify(payload)));
     const signed = signPlaybackV5({
         base: endpoint,
-        values: {
-            aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
-            update_version_code: '74532', manifest_version_code: '74532', os: 'android', ssmix: 'a',
-            channel: 'update_64', device_platform: 'android', device_type: '25053RT47C',
-            device_brand: 'Redmi', os_version: '16', os_api: '36', ac: 'wifi', language: 'zh',
-            host_abi: 'arm64-v8a', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
-        },
+        values: currentAppValues(identity),
         body, now: Date.now(), field21: 312,
     });
     return { ...signed, body, method: 'POST', headers: { ...signed.headers,
         'User-Agent': 'okhttp/4.12.0', Accept: 'application/json',
         'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip' } };
+}
+
+function currentAppValues(identity) {
+    return {
+        aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
+        update_version_code: '74532', manifest_version_code: '74532', os: 'android', ssmix: 'a',
+        channel: 'update_64', device_platform: 'android', device_type: '25053RT47C',
+        device_brand: 'Redmi', os_version: '16', os_api: '36', ac: 'wifi', language: 'zh',
+        host_abi: 'arm64-v8a', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
+    };
+}
+
+function videoTabRequest(identity, vid, host) {
+    // App video-tab recovery from N3urda/hongguoTV 0.16.27.
+    const signed = signPlaybackV5({
+        base: `https://${host}/reading/bookapi/video_tab/multi_video_model/v1/`,
+        values: {
+            ...currentAppValues(identity), video_id: vid, video_id_type: '0', device_level: '1',
+            need_all_video_definition: '1', need_mp4_align: '0', use_os_player: '0',
+            video_platform: '1024', source: '0', from_video_id: '',
+        },
+        body: null, now: Date.now(), field21: 312,
+    });
+    return { ...signed, method: 'GET', headers: { ...signed.headers,
+        'User-Agent': VIDEO_UA.replace('/71332', '/73932'), Accept: 'application/json; charset=utf-8',
+        'Accept-Language': 'zh-CN,zh;q=0.9' } };
 }
 
 function parseSearchInteger(value) {
@@ -422,15 +443,39 @@ function fetchAppPlayerPlayUrl(vid, options = {}) {
     return fetchSignedAppModel(vid, options, PLAYER_API, 4000, 'app-player');
 }
 
+async function fetchVideoTabPlayUrl(vid, options = {}) {
+    normalizeDownloadQuality(options.quality);
+    vid = String(vid || '');
+    if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
+    const identity = await getPlaybackDevice(requestJson);
+    const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 7000);
+    const [primary, alternate] = VIDEO_TAB_HOSTS;
+    try {
+        return await readSignedAppModel(videoTabRequest(identity, vid, primary), vid, options,
+            Math.min(deadline, Date.now() + 4000), 'app-video-tab');
+    } catch (error) {
+        const transient = ['EMPTY_RESPONSE', 'ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'ENOTFOUND',
+            'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(error.code)
+            || (error.status >= 500 && error.status < 600);
+        if (!transient || deadline - Date.now() < 500) throw error;
+        return readSignedAppModel(videoTabRequest(identity, vid, alternate), vid, options, deadline, 'app-video-tab');
+    }
+}
+
 async function fetchSignedAppModel(vid, options, endpoint, timeout, sourceProvider) {
     normalizeDownloadQuality(options.quality);
     vid = String(vid || '');
     if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
     const identity = await getPlaybackDevice(requestJson);
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + timeout);
-    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
     const contentType = options.contentType === '1001' ? '1001' : '1004';
     const signed = currentPlaybackRequest(identity, vid, endpoint, contentType);
+    return readSignedAppModel(signed, vid, options, deadline, sourceProvider);
+}
+
+async function readSignedAppModel(signed, vid, options, deadline, sourceProvider) {
+    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+    const contentType = options.contentType === '1001' ? '1001' : '1004';
     const response = await requestJson(signed.url, { method: signed.method, headers: signed.headers, data: signed.body }, deadline, signal);
     if (Number(response.code ?? response.Code ?? 0) !== 0) {
         throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
@@ -559,4 +604,4 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
         : Object.assign(new Error('本集片源地址或密钥无法解析'), { code: 'INVALID_RESPONSE', missingEncryptionMetadata });
 }
 
-module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchVideoTabPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
