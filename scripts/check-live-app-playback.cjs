@@ -100,12 +100,12 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
         attempts: source.attempts || [], failures: (source.sources || []).map(item => ({ source: item.source, code: item.code })) }));
       assert.ok(source.url, source.error || 'source-health failed');
       if (verifyRecovery) {
-        assert.ok(['app-video-tab', 'app-preload-backup', 'app-sdk'].includes(source.sourceProvider));
+        assert.ok(['app-video-tab', 'app-preload-backup'].includes(source.sourceProvider));
         assert.ok(Math.min(source.width, source.height) >= 1080, 'Expected 1080p from the App recovery source');
       }
       if (lateEpisodes) {
         assert.equal(source.source, 'app');
-        assert.ok(['app-current', 'app-video-tab', 'app-preload-backup', 'app-sdk', 'app-player', 'app-legacy'].includes(source.sourceProvider));
+        assert.ok(['app-current', 'app-video-tab', 'app-preload-backup', 'app-player', 'app-legacy'].includes(source.sourceProvider));
         assert.ok(Math.min(source.width, source.height) >= 720, 'Expected an App HD source for the later episode');
       }
       const result = await handlers['prepare-online-play']({}, { ...selected, quality, disk: true, requestId });

@@ -667,7 +667,6 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
         ['app-current', app.fetchCurrentAppPlayUrl],
         ['app-video-tab', app.fetchVideoTabPlayUrl],
         ['app-preload-backup', app.fetchBackupPreloadPlayUrl],
-        ['app-sdk', app.fetchSdkAppPlayUrl],
         ['app-player', app.fetchAppPlayerPlayUrl],
         ['app-legacy', app.fetchAppPlayUrl],
       ].filter(([, fetchModel]) => typeof fetchModel === 'function');
