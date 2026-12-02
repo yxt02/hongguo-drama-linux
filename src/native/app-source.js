@@ -16,7 +16,9 @@ const PROCESS_NONCE = crypto.randomBytes(18).toString('base64url');
 const PROCESS_STARTED = Date.now();
 const VIDEO_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/';
 const PRELOAD_API = 'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1';
+const BACKUP_PRELOAD_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/preload/v1';
 const PLAYER_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1';
+const VIDEO_TAB_HOSTS = ['api5-normal-sinfonlineb.fqnovel.com', 'api5-normal-hl.fqnovel.com'];
 const VIDEO_DETAIL_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_detail/v1/';
 const VIDEO_UA = 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
 const SEARCH_API = 'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v';
@@ -160,7 +162,7 @@ function playbackRequest(payload, identity, host = new URL(VIDEO_API).hostname) 
 function currentPlaybackRequest(identity, videoId, endpoint, contentType) {
     // Current-app profile from N3urda/hongguoTV ef328f3a: V5 preload + device_level=2.
     return signCurrentAppRequest(identity, endpoint, {
-        biz_param: { detail_page_version: 0, device_level: 2, disable_digg_stat: false,
+        biz_param: { detail_page_version: 0, device_level: endpoint === BACKUP_PRELOAD_API ? 4 : 2, disable_digg_stat: false,
             disable_video_relate_book: false, need_all_video_definition: true, need_mp4_align: false,
             use_os_player: false, use_server_dns: false, video_platform: 1024 },
         mixed_video_id_map: { [contentType]: [String(videoId)] },
@@ -172,18 +174,38 @@ function signCurrentAppRequest(identity, endpoint, payload) {
     const body = gzipSync(Buffer.from(JSON.stringify(payload)));
     const signed = signPlaybackV5({
         base: endpoint,
-        values: {
-            aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
-            update_version_code: '74532', manifest_version_code: '74532', os: 'android', ssmix: 'a',
-            channel: 'update_64', device_platform: 'android', device_type: '25053RT47C',
-            device_brand: 'Redmi', os_version: '16', os_api: '36', ac: 'wifi', language: 'zh',
-            host_abi: 'arm64-v8a', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
-        },
+        values: currentAppValues(identity),
         body, now: Date.now(), field21: 312,
     });
     return { ...signed, body, method: 'POST', headers: { ...signed.headers,
         'User-Agent': 'okhttp/4.12.0', Accept: 'application/json',
         'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip' } };
+}
+
+function currentAppValues(identity) {
+    return {
+        aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
+        update_version_code: '74532', manifest_version_code: '74532', os: 'android', ssmix: 'a',
+        channel: 'update_64', device_platform: 'android', device_type: '25053RT47C',
+        device_brand: 'Redmi', os_version: '16', os_api: '36', ac: 'wifi', language: 'zh',
+        host_abi: 'arm64-v8a', iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
+    };
+}
+
+function videoTabRequest(identity, vid, host) {
+    // App video-tab recovery from N3urda/hongguoTV 0.16.27.
+    const signed = signPlaybackV5({
+        base: `https://${host}/reading/bookapi/video_tab/multi_video_model/v1/`,
+        values: {
+            ...currentAppValues(identity), video_id: vid, video_id_type: '0', device_level: '1',
+            need_all_video_definition: '1', need_mp4_align: '0', use_os_player: '0',
+            video_platform: '1024', source: '0', from_video_id: '',
+        },
+        body: null, now: Date.now(), field21: 312,
+    });
+    return { ...signed, method: 'GET', headers: { ...signed.headers,
+        'User-Agent': VIDEO_UA.replace('/71332', '/73932'), Accept: 'application/json; charset=utf-8',
+        'Accept-Language': 'zh-CN,zh;q=0.9' } };
 }
 
 function parseSearchInteger(value) {
@@ -422,15 +444,117 @@ function fetchAppPlayerPlayUrl(vid, options = {}) {
     return fetchSignedAppModel(vid, options, PLAYER_API, 4000, 'app-player');
 }
 
+function fetchBackupPreloadPlayUrl(vid, options = {}) {
+    return fetchSignedAppModel(vid, options, BACKUP_PRELOAD_API, 3500, 'app-preload-backup');
+}
+
+let sdkClient, sdkRequestScope;
+
+async function sdkTransport(request) {
+    const url = checkedUrl(request.url, ['fqnovel.com', 'snssdk.com']);
+    const scope = sdkRequestScope.getStore();
+    if (scope?.refusal) throw scope.refusal;
+    const signal = scope?.signal;
+    const response = await require('axios')({
+        url, method: request.method || 'GET', headers: { ...request.headers, 'Accept-Encoding': 'gzip' },
+        data: request.body?.length ? Buffer.from(request.body) : undefined,
+        signal, timeout: 6000, maxRedirects: 0, maxContentLength: 8 * 1024 * 1024,
+        responseType: 'arraybuffer', transformResponse: [data => data],
+        decompress: false, validateStatus: () => true,
+    });
+    if ([401, 403, 429].includes(response.status) || response.headers?.['retry-after']) {
+        // Never move an explicit denial or rate limit onto another playback route.
+        const error = Object.assign(new Error('App SDK 请求被限制'), { status: response.status, code: 'RATE_LIMITED' });
+        if (scope) scope.refusal = error;
+        throw error;
+    }
+    const headers = {}, cookies = {};
+    for (const [name, raw] of Object.entries(response.headers || {})) {
+        if (name === 'set-cookie') {
+            for (const line of Array.isArray(raw) ? raw : [raw]) {
+                const pair = String(line || '').split(';', 1)[0];
+                const separator = pair.indexOf('=');
+                if (separator > 0) cookies[pair.slice(0, separator).trim()] = pair.slice(separator + 1).trim();
+            }
+        } else if (name !== 'cookie' && raw !== undefined) {
+            headers[name] = String(Array.isArray(raw) ? raw[0] : raw);
+        }
+    }
+    return { status: response.status, headers, cookies, body: new Uint8Array(Buffer.from(response.data || [])) };
+}
+
+async function fetchSdkAppPlayUrl(vid, options = {}) {
+    normalizeDownloadQuality(options.quality);
+    vid = String(vid || '');
+    if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
+    const signal = AbortSignal.timeout(Math.max(0, Math.min(7000, (options.deadline ?? Infinity) - Date.now())));
+    const scope = { signal };
+    sdkRequestScope ||= new (require('node:async_hooks').AsyncLocalStorage)();
+    sdkClient ||= import('openhongguo').then(({ createClient, memoryProfileStore }) =>
+        createClient({ transport: sdkTransport, profile: memoryProfileStore(), retryAttempts: 1, deviceResets: 0 }))
+        .catch(error => { sdkClient = undefined; throw error; });
+    let result;
+    try {
+        const client = await sdkClient;
+        signal.throwIfAborted();
+        result = await sdkRequestScope.run(scope, () => client.resolvePlayback(vid));
+    } catch (error) {
+        if (signal.aborted) throw Object.assign(new Error('App SDK 请求超时'), { code: 'ETIMEDOUT' });
+        if (scope.refusal) throw scope.refusal;
+        const received = String(error.code || '').toUpperCase();
+        const code = ['ANONYMOUS_LIMITED', 'RATE_LIMITED'].includes(received) ? 'RATE_LIMITED'
+            : received === 'DEVICE_REJECTED' ? 'BUSINESS_REJECTED' : 'MISSING_MODEL';
+        throw Object.assign(new Error('App SDK 未返回本集播放信息'), { code });
+    }
+    const playback = result?.playback;
+    if (String(playback?.episode_id) !== vid) {
+        throw Object.assign(new Error('App SDK 返回的分集与请求不一致'), { code: 'MISSING_MODEL' });
+    }
+    const key = result?.contentKey?.key || '';
+    if ((playback.protected || key) && !/^[a-f0-9]{32}$/i.test(key)) {
+        throw Object.assign(new Error('App SDK 返回的媒体信息不完整'), { code: 'INVALID_RESPONSE' });
+    }
+    const rows = Array.isArray(playback.streams) ? playback.streams : [];
+    const video_list = rows.filter(item => item && !item.dash && !item.hls)
+        .map(item => ({ main_url: item.url, backup_url: item.backup_url, codec_type: item.codec,
+            width: item.width, height: item.height, definition: item.definition || item.quality }));
+    return parsePlaybackStreams({ video_list }, vid, { ...options, current: true, sourceProvider: 'app-sdk' },
+        false, false, key || null);
+}
+
+async function fetchVideoTabPlayUrl(vid, options = {}) {
+    normalizeDownloadQuality(options.quality);
+    vid = String(vid || '');
+    if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
+    const identity = await getPlaybackDevice(requestJson);
+    const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 7000);
+    const [primary, alternate] = VIDEO_TAB_HOSTS;
+    try {
+        return await readSignedAppModel(videoTabRequest(identity, vid, primary), vid, options,
+            Math.min(deadline, Date.now() + 4000), 'app-video-tab');
+    } catch (error) {
+        const transient = ['EMPTY_RESPONSE', 'ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'ENOTFOUND',
+            'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(error.code)
+            || (error.status >= 500 && error.status < 600);
+        if (!transient || deadline - Date.now() < 500) throw error;
+        return readSignedAppModel(videoTabRequest(identity, vid, alternate), vid, options, deadline, 'app-video-tab');
+    }
+}
+
 async function fetchSignedAppModel(vid, options, endpoint, timeout, sourceProvider) {
     normalizeDownloadQuality(options.quality);
     vid = String(vid || '');
     if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
     const identity = await getPlaybackDevice(requestJson);
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + timeout);
-    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
     const contentType = options.contentType === '1001' ? '1001' : '1004';
     const signed = currentPlaybackRequest(identity, vid, endpoint, contentType);
+    return readSignedAppModel(signed, vid, options, deadline, sourceProvider);
+}
+
+async function readSignedAppModel(signed, vid, options, deadline, sourceProvider) {
+    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+    const contentType = options.contentType === '1001' ? '1001' : '1004';
     const response = await requestJson(signed.url, { method: signed.method, headers: signed.headers, data: signed.body }, deadline, signal);
     if (Number(response.code ?? response.Code ?? 0) !== 0) {
         throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
@@ -485,7 +609,7 @@ async function resolvePlaybackModel(entry, vid, options, deadline, signal) {
     }
 }
 
-function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetadata = inline) {
+function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetadata = inline, verifiedContentKey = null) {
     const requestedQuality = normalizeDownloadQuality(options.quality);
     if (!info) throw Object.assign(new Error('App 接口未返回本集片源模型'), { code: 'MISSING_MODEL' });
     const streams = Object.values(info?.video_list || {}).filter(item => item && (item.main_url || item.backup_url || item.backup_url_1 || Array.isArray(item.backup_url_list))).map(item => {
@@ -540,7 +664,7 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
                         ? decryptSpadeUrl(candidate, Buffer.from(info.key_seed, 'base64'))
                         : cleanUrl(candidate);
                     const url = checkedUrl(media, ['qznovelvod.com', 'fqnovelvod.com', 'douyinvod.com']);
-                    const contentKey = key ? key.toString('hex') : null;
+                    const contentKey = key ? key.toString('hex') : verifiedContentKey;
                     const identity = `${url}:${contentKey || ''}`;
                     if (seen.has(identity)) continue;
                     seen.add(identity);
@@ -559,4 +683,4 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
         : Object.assign(new Error('本集片源地址或密钥无法解析'), { code: 'INVALID_RESPONSE', missingEncryptionMetadata });
 }
 
-module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchBackupPreloadPlayUrl, fetchSdkAppPlayUrl, fetchVideoTabPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
