@@ -19,13 +19,23 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
   const lateEpisodes = process.env.HONGGUO_LIVE_LATE === '1';
   const provider = req('./src/native/hongguo');
   if (lateEpisodes) {
-    const sdk = req('./src/native/app-source');
-    try {
-      const media = await sdk.fetchSdkAppPlayUrl(knownEpisode.vid, { quality: '1080p' });
-      console.log(JSON.stringify({ stage: 'sdk-diagnostic', route: media.sourceProvider, width: media.width, height: media.height, passed: Boolean(media.url) }));
-    } catch (error) {
-      console.log(JSON.stringify({ stage: 'sdk-diagnostic', passed: false, code: error.code, status: error.status }));
+    const samples = [
+      { seriesId: '7690112243203050521', episode: 6 },
+      { seriesId: '7516411117833292825', episode: 12 },
+    ];
+    let available = 0;
+    for (const { seriesId, episode } of samples) {
+      const catalog = await provider.fetchEpisodeList(seriesId);
+      const ep = catalog.episodes.find(row => row.vid_index === episode);
+      const source = await provider.fetchPlayUrlSingle(ep.vid, seriesId, { quality: '1080p', contentType: ep.content_type });
+      const passed = Boolean(source.url) && Math.min(source.width, source.height) >= 1080;
+      console.log(JSON.stringify({ stage: 'cold-episode-probe', seriesId, episode, route: source.sourceProvider,
+        passed, attempts: source.attempts, failures: (source.sources || []).map(e => e.code) }));
+      if (passed) available++;
+      if (source.sources?.some(e => ['RATE_LIMITED', 'HTTP_429', 'HTTP_403', 'HTTP_401'].includes(e.code))) break;
     }
+    assert.equal(available, samples.length, 'Additional cold App playback probes');
+    return;
   }
   let cases = process.env.HONGGUO_LIVE_CASES ? JSON.parse(process.env.HONGGUO_LIVE_CASES) : [knownEpisode];
   if (lateEpisodes && !process.env.HONGGUO_LIVE_CASES) {
