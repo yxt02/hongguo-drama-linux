@@ -163,7 +163,7 @@ function markWebMediaFailure(playInfo) {
 }
 
 /** 仅保留短期成功结果；重复点击共享请求，失败后立即允许重试。 */
-async function cachedRequest(key, ttl, load, { force = false, maxStale = 0 } = {}) {
+async function cachedRequest(key, ttl, load, { force = false, maxStale = 0, canUseStale = () => true } = {}) {
   const cached = responseCache.get(key);
   if (!force && cached && cached.expires > Date.now()) return cached.value;
   if (!maxStale || !cached || Date.now() >= cached.expires + maxStale) responseCache.delete(key);
@@ -176,8 +176,12 @@ async function cachedRequest(key, ttl, load, { force = false, maxStale = 0 } = {
     }
     return value;
   }, error => {
-    if (maxStale && cached && Date.now() < cached.expires + maxStale) {
+    if (maxStale && cached && responseCache.get(key) === cached &&
+        Date.now() < cached.expires + maxStale && canUseStale(error)) {
       return { ...cached.value, stale: true };
+    }
+    if (maxStale && responseCache.get(key) === cached && pendingRequests.get(key) === request) {
+      responseCache.delete(key);
     }
     throw error;
   }).finally(() => {
@@ -185,6 +189,14 @@ async function cachedRequest(key, ttl, load, { force = false, maxStale = 0 } = {
   });
   pendingRequests.set(key, request);
   return request;
+}
+
+function markAppMediaFailure(candidate) {
+  if (candidate?.source !== 'app' || !candidate.url) return;
+  for (const [key, { value }] of responseCache) {
+    if (value.vid === candidate.vid && (value.url === candidate.url ||
+        value.variants?.some(item => item.url === candidate.url))) responseCache.delete(key);
+  }
 }
 
 /** MP4 直链：去掉 HTML 转义并剥掉 Range 头，让 CDN 回整段 */
@@ -686,7 +698,14 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
           }
         }
       }
-    }, options);
+    }, {
+      force: options.force,
+      maxStale: 2 * 60 * 1000,
+      // An empty model can be temporary. Keep the existing same-episode/quality
+      // URL only if no route reported a denial, limit, or incompatible rendition.
+      canUseStale: error => error.attempts?.some(attempt => attempt.code === 'EMPTY_RESPONSE') &&
+        error.attempts.every(attempt => ['EMPTY_RESPONSE', 'MISSING_MODEL'].includes(attempt.code)),
+    });
   } catch (error) {
     return { url: null, spadeA: null, codec: null, error: error.message,
       ...(error.code === 'SOURCE_UNAVAILABLE' ? { code: error.code, sources: error.sources, attempts: error.attempts } : {}) };
@@ -1152,6 +1171,7 @@ module.exports = {
   fetchEpisodeList,
   fetchEpisodeListFromWeb,
   fetchPlayUrlSingle,
+  markAppMediaFailure,
   fetchPlayUrlFromWeb,
   deriveKey,
   decryptMp4File,

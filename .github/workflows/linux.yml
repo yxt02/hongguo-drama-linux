@@ -6,6 +6,7 @@ on:
     paths:
       - package.json
       - .github/workflows/linux.yml
+      - scripts/check-live-app-playback.cjs
       - scripts/check-linux-update-bundle.cjs
 permissions:
   contents: write
