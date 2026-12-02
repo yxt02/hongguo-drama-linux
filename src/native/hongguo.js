@@ -673,15 +673,18 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
     const catalogEpisode = responseCache.get(`episodes:${sid}`)?.value.episodes.find(ep => ep.vid === String(vid));
     const contentType = String(options.contentType ?? catalogEpisode?.content_type) === '1001' ? '1001' : '1004';
     const cacheKey = `play:app-hd:${sid || ''}:${vid}:${quality}:${contentType}`;
+    const deferredRoutes = new Set(options.deferRoutes);
     return await cachedRequest(cacheKey, 30000, async () => {
       const app = require('./app-source');
       const routes = [
         ['app-current', app.fetchCurrentAppPlayUrl],
+        ['app-video-tab-upstream', app.fetchUpstreamVideoTabPlayUrl],
         ['app-video-tab', app.fetchVideoTabPlayUrl],
         ['app-preload-backup', app.fetchBackupPreloadPlayUrl],
         ['app-player', app.fetchAppPlayerPlayUrl],
         ['app-legacy', app.fetchAppPlayUrl],
-      ].filter(([, fetchModel]) => typeof fetchModel === 'function');
+      ].filter(([, fetchModel]) => typeof fetchModel === 'function')
+        .sort(([a], [b]) => Number(deferredRoutes.has(a)) - Number(deferredRoutes.has(b)));
       const attempts = [];
       const deadline = Date.now() + 26000;
       for (const [route, fetchModel] of routes) {
@@ -699,7 +702,7 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
         }
       }
     }, {
-      force: options.force,
+      force: options.force || deferredRoutes.size > 0,
       maxStale: 2 * 60 * 1000,
       // An empty model can be temporary. Keep the existing same-episode/quality
       // URL only if no route reported a denial, limit, or incompatible rendition.

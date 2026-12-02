@@ -167,7 +167,7 @@ function currentPlaybackRequest(identity, videoId, endpoint, contentType) {
             use_os_player: false, use_server_dns: false, video_platform: 1024 },
         mixed_video_id_map: { [contentType]: [String(videoId)] },
         dr_scene: 'preload',
-    }, { preloadEnvelope: endpoint === PRELOAD_API });
+    }, { compactEnvelope: endpoint === PRELOAD_API });
 }
 
 function signCurrentAppRequest(identity, endpoint, payload, signingOptions = {}) {
@@ -192,20 +192,28 @@ function currentAppValues(identity) {
     };
 }
 
-function videoTabRequest(identity, vid, host) {
+function videoTabRequest(identity, vid, host, upstream = false) {
     // App video-tab recovery from N3urda/hongguoTV 0.16.27.
+    // jackotom/hongguo-drama 8.5 uses a different V5 profile for the same App endpoint.
+    const appValues = upstream ? {
+        aid: '8662', app_name: 'novelread', version_code: '74332', version_name: '7.4.3.32',
+        channel: 'vivo_8662_64', device_platform: 'android', device_type: 'PGT-AN10',
+        os_version: '12', update_version_code: '74332',
+        iid: identity.iid, cdid: identity.cdid, device_id: identity.device_id,
+    } : currentAppValues(identity);
     const signed = signPlaybackV5({
         base: `https://${host}/reading/bookapi/video_tab/multi_video_model/v1/`,
         values: {
-            ...currentAppValues(identity), video_id: vid, video_id_type: '0', device_level: '1',
+            ...appValues, video_id: vid, video_id_type: '0', device_level: '1',
             need_all_video_definition: '1', need_mp4_align: '0', use_os_player: '0',
             video_platform: '1024', source: '0', from_video_id: '',
         },
-        body: null, now: Date.now(), field21: 312,
+        body: null, now: Date.now(), field21: upstream ? 377 : 312, compactEnvelope: upstream,
     });
     return { ...signed, method: 'GET', headers: { ...signed.headers,
-        'User-Agent': VIDEO_UA.replace('/71332', '/73932'), Accept: 'application/json; charset=utf-8',
-        'Accept-Language': 'zh-CN,zh;q=0.9' } };
+        ...(upstream ? { 'User-Agent': 'okhttp/4.12.0', Accept: 'application/json' }
+            : { 'User-Agent': VIDEO_UA.replace('/71332', '/73932'),
+                Accept: 'application/json; charset=utf-8', 'Accept-Language': 'zh-CN,zh;q=0.9' }) } };
 }
 
 function parseSearchInteger(value) {
@@ -448,13 +456,23 @@ function fetchBackupPreloadPlayUrl(vid, options = {}) {
     return fetchSignedAppModel(vid, options, BACKUP_PRELOAD_API, 3500, 'app-preload-backup');
 }
 
-async function fetchVideoTabPlayUrl(vid, options = {}) {
+function fetchVideoTabPlayUrl(vid, options = {}) {
+    return fetchVideoTabModel(vid, options, false);
+}
+
+function fetchUpstreamVideoTabPlayUrl(vid, options = {}) {
+    return fetchVideoTabModel(vid, options, true);
+}
+
+async function fetchVideoTabModel(vid, options, upstream) {
     normalizeDownloadQuality(options.quality);
     vid = String(vid || '');
     if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
     const identity = await getPlaybackDevice(requestJson);
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 7000);
     const [primary, alternate] = VIDEO_TAB_HOSTS;
+    if (upstream) return readSignedAppModel(videoTabRequest(identity, vid, primary, true), vid, options,
+        Math.min(deadline, Date.now() + 4000), 'app-video-tab-upstream');
     try {
         return await readSignedAppModel(videoTabRequest(identity, vid, primary), vid, options,
             Math.min(deadline, Date.now() + 4000), 'app-video-tab');
@@ -609,4 +627,5 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
         : Object.assign(new Error('本集片源地址或密钥无法解析'), { code: 'INVALID_RESPONSE', missingEncryptionMetadata });
 }
 
-module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchBackupPreloadPlayUrl, fetchVideoTabPlayUrl, fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, fetchCurrentAppPlayUrl, fetchAppPlayerPlayUrl, fetchBackupPreloadPlayUrl, fetchVideoTabPlayUrl, fetchUpstreamVideoTabPlayUrl,
+    fetchAppEpisodeList, signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, SEARCH_API, SEARCH_UA };

@@ -1925,6 +1925,8 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
       'ERR_BAD_RESPONSE', 'ERR_STREAM_PREMATURE_CLOSE', 'EAI_AGAIN'].includes(error?.code);
   };
   const rounds = options.recover !== false && /^\d{1,30}$/.test(String(vid)) ? 3 : 1;
+  const failedRoutes = new Set();
+  const seen = new Set();
   let lastError, transfers = 0;
   try {
     for (let round = 0; round < rounds; round++) {
@@ -1938,7 +1940,8 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
       let info;
       try {
         info = !round && options.playInfo || await awaitMediaOperation(hongguo.fetchPlayUrlSingle(vid, seriesId,
-          { quality: options.quality, preferQuality: options.preferQuality, force: options.force || round > 0, contentType }), controller.signal, 30000);
+          { quality: options.quality, preferQuality: options.preferQuality, force: options.force || round > 0,
+            contentType, deferRoutes: [...failedRoutes] }), controller.signal, 30000);
       } catch (error) {
         cancelled();
         if (!recoverable(error)) throw error;
@@ -1951,13 +1954,14 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
         if (!recoverable(lastError) || info?.locked) throw lastError;
         continue;
       }
-      const seen = new Set();
+      let routeTransfers = 0;
       for (const candidate of [info, ...(options.recover === false ? [] : info.variants || info.candidates || [])]) {
         const identity = JSON.stringify([candidate.url, candidate.contentKey, candidate.spadeA, candidate.userAgent, candidate.referer, candidate.omitReferer]);
         if (!candidate.url || seen.has(identity)) continue;
         seen.add(identity);
         cancelled();
         transfers++;
+        routeTransfers++;
         try {
           const value = await consume(candidate);
           cancelled();
@@ -1968,7 +1972,10 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
           lastError = error;
           hongguo.markAppMediaFailure?.(candidate);
           hongguo.markWebMediaFailure?.(candidate);
-          if (transfers >= 4) throw lastError;
+          if (candidate.sourceProvider) failedRoutes.add(candidate.sourceProvider);
+          if (transfers >= 6) throw lastError;
+          // Keep a CDN backup within a route and leave room to try other routes.
+          if (info.sourceProvider && round < rounds - 1 && routeTransfers >= 2) break;
         }
       }
     }
@@ -2365,7 +2372,11 @@ async function prepareDiskEpisode(vid, seriesId, quality, playInfo, signal, onPr
       } else await fsp.rename(input, entry.filePath);
     }
     if (signal.aborted) throw new Error('已取消播放');
-    Object.assign(entry, await probePlaybackFile(entry.filePath, quality));
+    try { Object.assign(entry, await probePlaybackFile(entry.filePath, quality)); }
+    catch (error) {
+      if (signal.aborted) throw error;
+      throw mediaTransferError(error.message);
+    }
     if (!entry.codec) entry.codec = playInfo.codec || '';
     const stat = await fsp.stat(entry.filePath);
     entry.size = stat.size; entry.fileMtime = stat.mtimeMs;
