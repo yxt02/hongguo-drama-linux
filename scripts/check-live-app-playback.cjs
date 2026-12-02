@@ -143,12 +143,22 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
         hongguoInfo: { vid: selected.vid, vid_index: selected.vidIndex, series_id: selected.seriesId,
           series_title: 'live-check', content_type: selected.contentType } };
       vm.runInContext('downloadTasks = [liveTask]', context);
-      await context.executeHongguoDownload(context.liveTask);
+      const appRoutes = ['fetchCurrentAppPlayUrl', 'fetchVideoTabPlayUrl', 'fetchBackupPreloadPlayUrl',
+        'fetchAppPlayerPlayUrl', 'fetchAppPlayUrl'];
+      const previous = appRoutes.map(route => appSource[route]);
+      try {
+        if (verifyRecovery) for (const route of appRoutes) appSource[route] = async () => {
+          throw Object.assign(new Error('Simulated empty download refresh'), { code: 'EMPTY_RESPONSE' });
+        };
+        await context.executeHongguoDownload(context.liveTask);
+      } finally {
+        appRoutes.forEach((route, i) => { appSource[route] = previous[i]; });
+      }
       assert.equal(context.liveTask.status, 'completed', context.liveTask.error);
       await decode(output);
       if (lateEpisodes) assert.ok(parseInt(context.liveTask.actualQuality, 10) >= 720);
       console.log(JSON.stringify({ passed: true, stage: 'manual-download', ...sample,
-        quality: context.liveTask.actualQuality, bytes: fs.statSync(output).size }));
+        quality: context.liveTask.actualQuality, bytes: fs.statSync(output).size, verifiedEmptyRefresh: verifyRecovery }));
     }
   } finally {
     context.clearOnlineCache?.();

@@ -1966,6 +1966,7 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
           cancelled();
           if (!recoverable(error)) throw error;
           lastError = error;
+          hongguo.markAppMediaFailure?.(candidate);
           hongguo.markWebMediaFailure?.(candidate);
           if (transfers >= 4) throw lastError;
         }

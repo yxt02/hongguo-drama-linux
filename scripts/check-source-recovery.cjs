@@ -46,6 +46,29 @@ function routeFixture() {
   return { ...native, state };
 }
 const checks = [
+  ['empty refresh reuses only the recent same-episode and same-quality App address', async () => {
+    let failure;
+    const native = load('hongguo.js', { './app-source': {
+      async fetchCurrentAppPlayUrl(vid) {
+        if (failure) throw failure;
+        return { url: media(vid), vid, source: 'app' };
+      },
+    } });
+    const options = { force: true, quality: '1080p' };
+    const valid = await native.fetchPlayUrlSingle('11', '1', options);
+    failure = Object.assign(new Error('empty'), { code: 'EMPTY_RESPONSE' });
+    assert.equal((await native.fetchPlayUrlSingle('11', '1', options)).stale, true);
+    assert.equal((await native.fetchPlayUrlSingle('12', '1', options)).url, null);
+    assert.equal((await native.fetchPlayUrlSingle('11', '1', { force: true, quality: '720p' })).url, null);
+    native.markAppMediaFailure(valid);
+    assert.equal((await native.fetchPlayUrlSingle('11', '1', options)).url, null);
+    failure = undefined;
+    assert.ok((await native.fetchPlayUrlSingle('11', '1', options)).url);
+    failure = Object.assign(new Error('access denied'), { status: 403 });
+    assert.equal((await native.fetchPlayUrlSingle('11', '1', options)).sources[0].code, 'HTTP_403');
+    failure = Object.assign(new Error('empty again'), { code: 'EMPTY_RESPONSE' });
+    assert.equal((await native.fetchPlayUrlSingle('11', '1', options)).url, null);
+  }],
   ['empty primary response uses the same-episode App video-tab route at the selected quality', async () => {
     const tried = [];
     const native = load('hongguo.js', { './app-source': {
