@@ -1,6 +1,12 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const app = require(process.argv[2] + '/src/native/app-source.js');
+const fs = require('node:fs');
+const file = process.argv[2] + '/src/native/app-source.js';
+const marker = 'successfulRoute = routeCandidate.id;';
+const original = fs.readFileSync(file, 'utf8');
+if (!original.includes(marker)) throw new Error('Missing upstream route marker');
+fs.writeFileSync(file, original.replace(marker, marker + '\nconsole.log(JSON.stringify({stage: "upstream-route", route: successfulRoute}));'));
+const app = require(file);
 for (const [episode, vid] of [[92, '7703131511410674712'], [93, '7703131513528798232']]) {
   try {
     const result = await app.fetchAppPlayUrl(vid, { quality: 'auto', contentType: '1004', allowSdk: false });
