@@ -18,6 +18,32 @@ const knownEpisode = { seriesId: '7516411117833292825', vid: '751651211856945465
 (async () => {
   const lateEpisodes = process.env.HONGGUO_LIVE_LATE === '1';
   const provider = req('./src/native/hongguo');
+  if (lateEpisodes) {
+    const axiosPath = req.resolve('axios');
+    const axios = req('axios');
+    const appSource = req('./src/native/app-source');
+    const cacheEntry = req.cache[axiosPath];
+    cacheEntry.exports = Object.assign(function anonymousPreload(config) {
+      const url = new URL(config.url);
+      if (url.pathname === '/novel/player/multi_video_model/preload/v1' && !config.headers['x-medusa']) {
+        url.searchParams.delete('iid');
+        url.searchParams.delete('device_id');
+        return axios({ ...config, url: url.href });
+      }
+      return axios(config);
+    }, axios);
+    try {
+      const catalog = await provider.fetchEpisodeList('7690112243203050521');
+      const episode = catalog.episodes[5];
+      const result = await appSource.fetchCompatPreloadPlayUrl(episode.vid, { quality: '1080p', contentType: episode.content_type });
+      console.log(JSON.stringify({ stage: 'no-id-preload', route: result.sourceProvider, width: result.width, height: result.height, passed: Boolean(result.url) }));
+    } catch (error) {
+      console.log(JSON.stringify({ stage: 'no-id-preload', passed: false, code: error.code, status: error.status }));
+      throw error;
+    } finally {
+      cacheEntry.exports = axios;
+    }
+  }
   let cases = process.env.HONGGUO_LIVE_CASES ? JSON.parse(process.env.HONGGUO_LIVE_CASES) : [knownEpisode];
   if (lateEpisodes && !process.env.HONGGUO_LIVE_CASES) {
     const series = [
