@@ -1,9 +1,9 @@
-// Confirmed relationships and automatic title-based season buttons. Discovery never mutates media identity.
+// Confirmed and discovered season relationships. Discovery never mutates media identity.
 const { randomUUID } = require('node:crypto');
 function sourceOf(id) {
   const value = String(id);
   return value.startsWith('custom:') ? value.split(':').slice(0, 2).join(':')
-    : value.startsWith('xifan:') ? 'xifan' : value.startsWith('hema:') ? 'hema' : 'hongguo';
+    : value.startsWith('xifan:') ? 'xifan' : value.startsWith('hema:') ? 'hema' : value.includes(':') ? null : 'hongguo';
 }
 function chineseNumber(value) {
   if (/^\d+$/.test(value)) return Number(value);
@@ -19,14 +19,61 @@ function chineseNumber(value) {
 }
 function titleInfo(title) {
   const text = String(title || '').normalize('NFKC').trim();
-  const explicit = text.match(/^(.*?)[\s·:_\-(]*(?:第\s*([零〇一二两三四五六七八九十百\d]{1,8})\s*[季部]|season\s*(\d{1,3})|s(\d{1,3}))[\s)]*$/i);
-  const bare = !explicit && text.match(/^(.*?)[\s·:_\-(]*([零〇一二两三四五六七八九十百]{1,5}|\d{1,3})[\s)]*$/);
+  const explicit = text.match(/^(.*?)[\s·:_—\-([【]*(?:第\s*([零〇一二两三四五六七八九十百\d]{1,8})\s*[季部]|(?:season\s*|s)(\d{1,3})|[([【]([零〇一二两三四五六七八九十百\d]{1,8})[)\]】])[\s)\]】]*$/i);
+  const bare = !explicit && text.match(/^(.*?)[\s·:_—\-([【]*([零〇一二两三四五六七八九十百]{1,5}|\d{1,3})[\s)\]】]*$/);
   const match = explicit || bare;
   const number = match ? chineseNumber(match[2] || match[3] || match[4]) : null;
   const base = match?.[1].trim() || '';
   const valid = base.length >= 2 && !base.endsWith('第') && (explicit || !/\d$/.test(base)) && Number.isInteger(number) && number > 0 && number <= (explicit ? 999 : 99);
   const root = valid ? base : text;
-  return { base: root, key: root.toLocaleLowerCase().replace(/[\s·:_\-()《》]/g, ''), number: valid ? number : null };
+  return { base: root, key: compareText(root), number: valid ? number : null };
+}
+
+const compareText = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
+const textField = (...values) => values.find(v => typeof v === 'string' && v.trim())?.trim().slice(0, 120);
+const metadataId = value => (typeof value === 'string' || Number.isSafeInteger(value)) && /^\d{6,30}$/.test(String(value))
+  ? String(value) : undefined;
+
+function seasonMetadata(row = {}) {
+  const index = Number(row.season_index);
+  const publisher = textField(row.publisher, row.publisher_name, row.copyright);
+  const studio = textField(row.studio, row.studio_name, row.production_company, row.crew_name);
+  const album = metadataId(row.season_album_id ?? row.related_album_id);
+  const novel = metadataId(row.season_novel_id ?? row.related_novel_book_id);
+  return {
+    ...(Number.isInteger(index) && index > 0 && index <= 999 ? { season_index: index } : {}),
+    ...(album ? { season_album_id: album } : {}),
+    ...(novel ? { season_novel_id: novel } : {}),
+    ...(publisher ? { publisher } : {}),
+    ...(studio ? { studio } : {}),
+  };
+}
+
+function titlesAreClose(a, b) {
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short === long) return !!short;
+  if (short.length < 5 || long.length - short.length > 4 || short.length / long.length < 0.75) return false;
+  let index = 0;
+  for (const letter of long) if (letter === short[index]) index++;
+  return index === short.length;
+}
+
+function seasonMatch(anchor, candidate) {
+  const a = seasonMetadata(anchor), b = seasonMetadata(candidate);
+  if (a.season_album_id && b.season_album_id) return a.season_album_id === b.season_album_id ? 3 : 0;
+  const sameCredit = ['publisher', 'studio'].some(key => a[key] && b[key] && compareText(a[key]) === compareText(b[key]));
+  const conflictingCredit = ['publisher', 'studio'].some(key => a[key] && b[key] && compareText(a[key]) !== compareText(b[key]));
+  if (conflictingCredit && !sameCredit) return 0;
+  const sameNovel = a.season_novel_id && a.season_novel_id === b.season_novel_id;
+  const x = titleInfo(anchor.series_title), y = titleInfo(candidate.series_title);
+  if (x.key && x.key === y.key) return sameCredit || sameNovel ? 2 : 1;
+  return (sameCredit || sameNovel) && titlesAreClose(x.key, y.key) ? 2 : 0;
+}
+
+function seasonQueries(title) {
+  const { base, key } = titleInfo(title);
+  const suffix = key.length >= 10 ? base.split(/[，,：:、！!？?。·]/).at(-1).trim().slice(-9) : '';
+  return suffix.length >= 5 && suffix !== base ? [base, suffix] : [base];
 }
 
 function find(registry, id) {
@@ -36,27 +83,38 @@ function find(registry, id) {
   return entry;
 }
 const seasonNumber = entry => Number.isInteger(entry.season_number) && entry.season_number > 0 && entry.season_number <= 999
-  ? entry.season_number : titleInfo(entry.series_title).number || 1;
+  ? entry.season_number : seasonMetadata(entry).season_index || titleInfo(entry.series_title).number || 1;
+const hasSeason = entry => !!(seasonMetadata(entry).season_index || titleInfo(entry.series_title).number || entry.season_number);
 function view(registry, id, discovered = []) {
-  const anchor = find(registry, id), source = sourceOf(id), info = titleInfo(anchor.series_title);
+  const stored = find(registry, id), source = sourceOf(id);
+  const metadata = new Map(discovered.slice(0,100).map(row => [String(row.series_id), seasonMetadata(row)]));
+  const withMetadata = row => ({ ...row, ...metadata.get(String(row.series_id)) });
+  const anchor = withMetadata(stored), info = titleInfo(anchor.series_title);
   const members = anchor.season_group ? registry.filter(s => !s.dismissed && s.season_group === anchor.season_group && sourceOf(s.series_id) === source) : [anchor];
   const item = s => ({ series_id: String(s.series_id), series_title: s.series_title || '', cover: s.cover || '',
     total: s.total || s.episodes?.length || 0, number: seasonNumber(s) });
   const seasons = members.map(item).sort((a,b) => a.number-b.number || a.series_id.localeCompare(b.series_id));
   const ids = new Set(seasons.map(s=>s.series_id));
   const candidates = registry.filter(s => !s.dismissed && !ids.has(String(s.series_id)) && sourceOf(s.series_id) === source
-    && info.key && titleInfo(s.series_title).key === info.key).slice(0,50).map(item);
+    && seasonMatch(anchor, withMetadata(s))).slice(0,50).map(row => item(withMetadata(row)));
   const known = new Map(registry.map(s => [String(s.series_id), s]));
   const automatic = new Map();
+  const occupied = new Set(seasons.map(s => s.number));
   for (const row of [...registry, ...discovered.slice(0,100)]) {
-    const sid = String(row.series_id || ''), entry = known.get(sid) || row;
-    const title = titleInfo(entry.series_title);
+    const sid = String(row.series_id || ''), entry = withMetadata(known.get(sid) || row);
+    const match = seasonMatch(anchor, entry), number = seasonNumber(entry);
     if (!sid || sid.length > 256 || entry.dismissed || ids.has(sid) || sourceOf(sid) !== source
-      || !info.key || title.key !== info.key || (!info.number && !title.number)
+      || !match || occupied.has(number) || (!hasSeason(anchor) && !hasSeason(entry))
       || (entry.season_group && entry.season_group !== anchor.season_group)) continue;
-    automatic.set(sid, {...item(entry), automatic:true, registered:known.has(sid)});
+    const previous = automatic.get(number);
+    if (!previous || match > previous.match) {
+      automatic.set(number, { ...item(entry), match, automatic: true, registered: known.has(sid) });
+    } else if (match === previous.match && sid !== previous.series_id) {
+      previous.ambiguous = true;
+    }
   }
-  const related = [...seasons.map(s => ({...s, registered:true})), ...[...automatic.values()].slice(0,Math.max(0,100-seasons.length))]
+  const related = [...seasons.map(s => ({...s, registered:true})), ...[...automatic.values()].filter(s => !s.ambiguous)
+    .slice(0,Math.max(0,100-seasons.length))]
     .sort((a,b) => a.number-b.number || a.series_id.localeCompare(b.series_id));
   return { source, query: info.base, linked: !!anchor.season_group, seasons, related, candidates,
     currentNumber: seasonNumber(anchor), nextNumber: Math.min(999, Math.max(...seasons.map(s=>s.number)) + 1) };
@@ -79,4 +137,4 @@ function unlink(registry, anchorId, targetId) {
   return registry.map(s => { if (String(s.series_id) !== targetId) return s;
     const { season_group, season_number, ...rest } = s; return rest; });
 }
-module.exports = { sourceOf, titleInfo, view, link, unlink };
+module.exports = { sourceOf, titleInfo, seasonMetadata, seasonMatch, seasonNumber, seasonQueries, titlesAreClose, view, link, unlink };

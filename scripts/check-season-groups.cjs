@@ -22,6 +22,19 @@ assert.deepEqual(automatic.related.map(s=>s.number),[1,2,3,4,5]);
 assert.equal(automatic.related.find(s=>s.series_id==='R').registered,false);
 assert.equal(JSON.stringify(initial),snapshot,'automatic matching never modifies registrations');
 assert.equal(model.view([{series_id:'A',series_title:'归来2'}],'A',[{series_id:'base',series_title:'归来'}]).related[0].number,1);
+const novel = '7207407370291383001', album = '7692285951275437001';
+const firstSeason = { series_id: '7690186498359970840', series_title: '社恐的我闪婚国民女神',
+  season_index: 1, season_album_id: album, season_novel_id: novel, publisher: '灵龙创作8' };
+const fourth = { series_id: '7709026424497130521', series_title: '社恐的我，被迫闪婚国民女神【第四季】',
+  season_index: 4, season_album_id: album, publisher: '灵龙创作8' };
+const similar = { series_id: '7685996278718663705', series_title: '社恐的我，被迫闪婚国民女神 第五季',
+  season_index: 5, season_album_id: '7692285951275437002', season_novel_id: novel, publisher: '另一剧组' };
+assert.deepEqual(model.view([firstSeason], firstSeason.series_id, [fourth, similar]).related.map(s => s.number), [1, 4]);
+assert.equal(model.seasonMatch(firstSeason, { ...fourth, season_album_id: undefined }), 2, 'publisher corroborates the title variation');
+assert.equal(model.seasonMatch(firstSeason, { ...fourth, season_album_id: undefined, publisher: '另一剧组' }), 0);
+const seasonTwo = { series_id: 'B', series_title: '归来第二季' };
+assert.deepEqual(model.view(initial.slice(0,1), 'A', [seasonTwo, { ...seasonTwo, series_id: 'R' }]).related.map(s => s.number), [1],
+  'equally plausible versions require confirmation');
 
 assert.equal(model.view(initial,'A').linked,false);
 assert.deepEqual(model.view(initial,'A').candidates.map(s=>s.series_id),['B','C']);

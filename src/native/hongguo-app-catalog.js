@@ -17,17 +17,7 @@ function discard(key, state) {
   sessions.delete(key);
 }
 
-function catalogCover(value) {
-  const compatible = appCover(value);
-  try {
-    const url = new URL(value);
-    if (!/\.heic$/i.test(url.pathname)) return compatible;
-    if (!['http:', 'https:'].includes(url.protocol) || !/(^|\.)(fqnovelpic\.com|byteimg\.com)$/i.test(url.hostname) ||
-        !url.pathname.startsWith('/novel-pic/') || !url.pathname.includes('~')) return '';
-    // Verified public JPEG object variant (aston314/hongguo-tv); do not reuse HEIC signatures.
-    return `https://p3-novel.byteimg.com${url.pathname.split('~', 1)[0]}~tplv-shrink:640:0.image`;
-  } catch (_) { return compatible; }
-}
+const catalogCover = appCover;
 
 function cards(rows, contentTypes) {
   const seen = new Set();
@@ -38,7 +28,7 @@ function cards(rows, contentTypes) {
     if (!/^\d{1,30}$/.test(id) || !title || seen.has(id) || !contentTypes.includes(Number(video.content_type))) return [];
     seen.add(id);
     const tags = Array.isArray(video.sub_title_list) ? video.sub_title_list.map(item => cleanTitle(item?.content)).filter(Boolean).slice(0, 4) : [];
-    return [{ series_id: id, series_title: title, cover: catalogCover(video.cover), episode_count: parseSearchInteger(video.episode_cnt) || 0,
+    return [{ series_id: id, series_title: title, cover: catalogCover(video.cover || video.series_cover), episode_count: parseSearchInteger(video.episode_cnt) || 0,
       description: cleanTitle(video.video_desc || video.series_intro), tags, completion_status: 'unknown',
       source: 'hongguo', url: `${SITE}/detail?series_id=${id}` }];
   });
@@ -90,7 +80,7 @@ async function browseList(options = {}) {
   const pg = parseSearchInteger(page), ranking = RANKS[category];
   const sourceUrl = `${SITE}/${ranking ? 'rank' : 'category'}/${encodeURIComponent(category)}${pg > 1 ? `?page=${pg}` : ''}`;
   if ((!Object.hasOwn(CATEGORIES, category) && !Object.hasOwn(RANKS, category) && category !== 'comic') ||
-      !['default', 'browse'].includes(catalogScope) || typeof genre !== 'string' || (genre && (!/^cate_\d{1,8}$/.test(genre) || ranking)) || pg === null || pg < 1 || pg > 50) {
+      !['default', 'browse', 'feed'].includes(catalogScope) || typeof genre !== 'string' || (genre && (!/^cate_\d{1,8}$/.test(genre) || ranking)) || pg === null || pg < 1 || pg > 50) {
     return fail(appError('App 分类、题材或页码无效', 'APP_INPUT'), sourceUrl);
   }
   if (category === 'comic') return { success: true, results: [], page: 1, total: 0, totalPages: 0, hasMore: false, genres: [], sourceUrl,
@@ -139,10 +129,12 @@ async function browseList(options = {}) {
         session_id: cursor.sessionId, req_type: pg === 1 ? 'default' : 'only_content', client_req_type: 3 };
     }
     const signed = signedMetadataRequest(ranking ? RANK_API : CATEGORY_API, values, body);
-    const payload = await requestJson(signed.url, { method: ranking ? 'GET' : 'POST', headers: signed.headers, data: signed.body }, deadline, controller.signal);
+    const payload = await requestJson(signed.url, { method: ranking ? 'GET' : 'POST', headers: signed.headers, data: signed.body,
+      preserveEpisodeIds: true }, deadline, controller.signal);
     const parsed = parsePage(payload, category, genre, pg, cursor, state, sourceUrl);
     if (sessions.get(key) === state && !controller.signal.aborted) {
       state.genres = parsed.response.genres;
+      if (ranking) state.expires = Date.now() + CACHE_MS;
       state.pages.set(pg, parsed.response);
       if (state.pages.size > MAX_PAGES) state.pages.delete([...state.pages.keys()].find(cachedPage => cachedPage !== 1));
       if (parsed.next) state.cursors.set(pg + 1, parsed.next);

@@ -376,7 +376,7 @@ async function requestJson(url, options, deadline, signal) {
         }
         let data = response.data;
         if (preserveEpisodeIds && typeof data === 'string') {
-            data = data.replace(/("(?:series_id|vid)"\s*:\s*)(\d{16,})(?=\s*[,}\]])/g, '$1"$2"');
+            data = data.replace(/("(?:series_id|vid|related_album_id|related_novel_book_id)"\s*:\s*)(\d{16,})(?=\s*[,}\]])/g, '$1"$2"');
         }
         const parsed = typeof data === 'string' ? jsonBody(data) : data;
         if (!parsed || typeof parsed !== 'object') throw Object.assign(new Error('App 接口未返回有效数据'), { code: 'INVALID_RESPONSE' });

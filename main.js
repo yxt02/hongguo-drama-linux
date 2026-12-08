@@ -444,7 +444,8 @@ function upsertSeriesRegistry(data) {
   const entry = {
     series_id: sid,
     series_title: data.series_title || '未命名短剧',
-    cover: data.cover || '',
+    cover: data.cover || seriesRegistry[idx]?.cover || '',
+    ...require('./src/native/season-groups').seasonMetadata(data),
     total: data.episodes.length,
     web_accessible_episodes: data.web_accessible_episodes ?? null,
     episodes: data.episodes.map((e) => ({
@@ -1040,6 +1041,24 @@ async function runSniffOnUrl(url, label) {
 async function runSearchSniff(keyword, options = {}) {
   const deadline = Math.min(Number(options.deadline) || Infinity, Date.now() + 15000);
   if (Date.now() >= deadline) throw new Error('搜索超时，请稍后重试');
+  if (options.seasonDiscovery && (options.page || 1) === 1) {
+    const responses = await Promise.allSettled([
+      require('./src/native/hongguo-search').searchHongguo(keyword, { timeout: 5000, retries: 0, deadline }),
+      require('./src/native/hongguo-app-search').searchApp(keyword, { deadline }),
+    ]);
+    const rows = new Map();
+    let succeeded = false;
+    for (const response of responses) {
+      if (response.status !== 'fulfilled' || !response.value?.success) continue;
+      succeeded = true;
+      for (const item of response.value.results || []) {
+        const previous = rows.get(item.series_id);
+        rows.set(item.series_id, { ...item, ...previous, ...require('./src/native/season-groups').seasonMetadata(item) });
+      }
+    }
+    if (succeeded) return { success: true, results: [...rows.values()] };
+    throw new Error('红果季目录暂不可用，请稍后重试');
+  }
   let website, websiteError, appResult, appError;
   try {
     website = await require('./src/native/hongguo-search').searchHongguo(keyword,
@@ -1124,11 +1143,12 @@ ipcMain.handle('browse-list', async (_event, options = {}) => {
   if (options.catalogChannel != null && !['web', 'app'].includes(options.catalogChannel)) return { success: false, error: '目录线路无效' };
   if (options.catalogChannel !== 'web' && options.category !== 'comic') {
     const result = await require('./src/native/hongguo-app-catalog').browseList(options);
-    if (result.success || options.catalogChannel === 'app' || options.genre) return result;
+    if (result.success || options.catalogChannel === 'app' || options.genre) return { ...result, catalogChannel: 'app' };
   }
   // Trusted official DNS is only a direct-mode fallback; respect an explicitly selected proxy.
   const allowTrustedDns = resolveProxyConfig(getCurrentSettings()).mode === 'direct';
-  return require('./src/native/catalog').browseList({ ...options, allowTrustedDns });
+  const result = await require('./src/native/catalog').browseList({ ...options, allowTrustedDns });
+  return { ...result, catalogChannel: 'web' };
 });
 
 async function searchSeriesForSource(keyword, options = {}) {
@@ -1165,19 +1185,48 @@ ipcMain.handle('get-series-seasons', (_event, seriesId) => {
   catch(error) { return {success:false,error:error.message}; }
 });
 const seasonSearchCache = new Map();
+async function searchSeasonCandidates(anchor, source, query) {
+  const seasons = require('./src/native/season-groups');
+  const queries = seasons.seasonQueries(anchor.series_title);
+  if (!queries.length || !query) return [];
+  const responses = await Promise.all(queries.map(keyword => searchSeriesForSource(keyword, { source, seasonDiscovery: true })));
+  const ready = responses.filter(response => response?.success);
+  if (!ready.length) throw Error(responses.find(response => response?.error)?.error || '自动查找其他季失败');
+  const rows = new Map();
+  for (const result of ready) for (const row of result.results || []) {
+    rows.set(String(row.series_id), { ...rows.get(String(row.series_id)), ...row });
+  }
+  if (source === 'hongguo' && /^\d{6,30}$/.test(String(anchor.series_id))) {
+    const id = String(anchor.series_id);
+    const seed = { ...anchor, ...rows.get(id), series_title: anchor.series_title };
+    rows.set(id, seed);
+    const key = seasons.titleInfo(anchor.series_title).key;
+    const nearby = [...rows.entries()].filter(([sid, row]) => sid !== id && /^\d{6,30}$/.test(sid)
+      && seasons.titlesAreClose(key, seasons.titleInfo(row.series_title).key))
+      .sort(([,a], [,b]) => seasons.seasonMatch(seed, b) - seasons.seasonMatch(seed, a));
+    const deadline = Date.now() + 5000;
+    const lookup = require('./src/native/app-source').fetchAppEpisodeList;
+    await Promise.allSettled([[id, seed], ...nearby.slice(0, 6)].map(async ([sid, row]) => {
+      if (row.season_album_id && row.season_index) return;
+      const metadata = seasons.seasonMetadata(await lookup(sid, { deadline }));
+      rows.set(sid, { ...row, ...metadata });
+    }));
+  }
+  return [...rows.values()].slice(0,100);
+}
+
 ipcMain.handle('discover-series-seasons', async (_event, seriesId) => {
   try {
     const seasons = require('./src/native/season-groups');
     const current = seasons.view(seriesRegistry, String(seriesId));
     if (!current.query || current.query.length < 2) return {success:true,data:current};
-    const key = current.source + ':' + current.query;
+    const anchor = seriesRegistry.find(item => String(item.series_id) === String(seriesId));
+    const key = current.source + ':' + String(seriesId) + ':' + current.query;
     let cached = seasonSearchCache.get(key);
     if (!cached || Date.now() - cached.time > 5 * 60 * 1000) {
       const entry = {time:Date.now()};
-      entry.promise = searchSeriesForSource(current.query, {source:current.source}).then(result => {
-        if (!result?.success) throw Error(result?.error || '自动查找其他季失败');
-        return (result.results || []).slice(0,100);
-      }).catch(error => { if (seasonSearchCache.get(key) === entry) seasonSearchCache.delete(key); throw error; });
+      entry.promise = searchSeasonCandidates(anchor, current.source, current.query)
+        .catch(error => { if (seasonSearchCache.get(key) === entry) seasonSearchCache.delete(key); throw error; });
       seasonSearchCache.set(key, entry); cached = entry;
       if (seasonSearchCache.size > 100) seasonSearchCache.delete(seasonSearchCache.keys().next().value);
     }
@@ -3135,9 +3184,9 @@ async function refreshWatchHistory(force = false) {
           try {
             const keyword = watchHistory.sequelKeyword(oldSeries);
             const response = sid.startsWith('xifan:') ? await require('./src/native/xifan').search(keyword)
-              : sid.startsWith('hema:') ? await require('./src/native/hema').search(keyword) : await runSearchSniff(keyword);
+              : sid.startsWith('hema:') ? await require('./src/native/hema').search(keyword) : await runSearchSniff(keyword, { seasonDiscovery: true });
             if (!response?.success) throw new Error(response?.error || '搜索暂不可用');
-            candidates = watchHistory.findSequels(oldSeries, response.results || []);
+            candidates = watchHistory.findSequels({ ...oldSeries, ...require('./src/native/season-groups').seasonMetadata(fresh) }, response.results || []);
           } catch (error) { sequelError = `新集已检查；续作检查失败：${error.message}`; }
         }
         // Re-read after network waits: a concurrent player save must not be rolled back.

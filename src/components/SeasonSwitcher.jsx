@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import './SeasonSwitcher.css';
 
@@ -89,7 +90,7 @@ export default function SeasonSwitcher({ seriesId, onSwitch }) {
       <strong>季</strong>
       {(view?.related || view?.seasons || []).map(s => <button key={s.series_id} className={`btn btn-outline season-chip ${s.series_id===String(seriesId)?'active':''}`}
         aria-pressed={s.series_id===String(seriesId)} aria-label={`切换到第 ${s.number} 季 · ${s.series_title}`}
-        title={`${s.series_title}${s.automatic?' · 按剧名自动识别':''}`} disabled={busy} onClick={()=>switchTo(s.series_id)}>
+        title={`${s.series_title}${s.automatic ? ' · 自动识别' : ''}`} disabled={busy} onClick={()=>switchTo(s.series_id)}>
         第 {s.number} 季 {s.automatic && <small>· {s.series_title}</small>}
       </button>)}
       {discovering && <span role="status">自动查找其他季…</span>}
@@ -99,7 +100,7 @@ export default function SeasonSwitcher({ seriesId, onSwitch }) {
     <button className="btn btn-outline" aria-expanded={open} disabled={busy} onClick={()=>{if(!open)reload();setOpen(v=>!v);}}>修正季信息</button>
     {open && <section className="season-panel" aria-label="管理剧集季" onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();setOpen(false);}}}>
       <div className="season-panel-heading"><strong>季管理</strong><button className="btn btn-outline btn-sm" onClick={()=>setOpen(false)}>收起</button></div>
-      <p>其他季已按剧名自动显示，点击即可切换。识别有误时可在这里手动指定季号与关联。每季独立保存观看进度。</p>
+      <p>根据系列、剧名及可用的出品信息识别其他季，点击即可切换。识别有误时可在这里手动指定季号与关联。每季独立保存观看进度。</p>
       {error && <p role="alert">{error}</p>}
       <div className="season-form"><label>当前季号<input disabled={busy} aria-label="当前季号" className="input-field" type="number" min="1" max="999" value={currentNumber} onChange={e=>setCurrentNumber(e.target.value)} /></label>
         <button className="btn btn-outline" disabled={busy || !view} onClick={()=>perform(run=>link(seriesId,currentNumber,run))}>保存当前季号</button></div>
@@ -121,7 +122,7 @@ export default function SeasonSwitcher({ seriesId, onSwitch }) {
       {busy && <p role="status">正在处理…</p>}
       {!results.length && !!view?.candidates.length && <p>剧库中的可能续季（请确认后关联）</p>}
       <ul className="season-candidates">{(results.length ? results : view?.candidates || []).filter(s=>!view?.seasons.some(m=>m.series_id===String(s.series_id))).map(s=><li key={s.series_id}>
-        {s.cover && <img src={s.cover} alt="" loading="lazy" referrerPolicy="no-referrer" />}
+        <CoverImage cover={s.cover} alt="" loading="lazy" />
         <span>{s.series_title}</span><button className="btn btn-outline btn-sm" disabled={busy} onClick={()=>add(s.series_id)}>关联为第 {number} 季</button>
       </li>)}</ul>
     </section>}

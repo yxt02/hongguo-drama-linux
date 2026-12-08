@@ -161,10 +161,12 @@ function checkPlaybackV5Envelope() {
       series_id: sid, biz_param: { caller_scene: 'single_col', detail_page_version: 0, from_video_id: '',
         need_all_video_definition: false, need_mp4_align: false, source: 4, video_id_type: 1 },
     });
-    return { status: 200, headers: {}, data: `{"code":0,"data":{"video_data":{"series_id":${sid},"video_list":[{"vid":${vid},"vid_index":1}]}}}` };
+    return { status: 200, headers: {}, data: `{"code":0,"data":{"video_data":{"series_id":${sid},"related_album_id":7692285951275437001,"related_novel_book_id":7207407370291383001,"video_list":[{"vid":${vid},"vid_index":1}]}}}` };
   });
   const detail = await directory.fetchAppEpisodeList(sid);
   assert.equal(detail.series_id, sid);
+  assert.equal(detail.related_album_id, '7692285951275437001');
+  assert.equal(detail.related_novel_book_id, '7207407370291383001');
   assert.equal(detail.video_list[0].vid, vid);
   await assert.rejects(load(async () => ({ status: 200, headers: {}, data: '{"code":0,"data":{"video_data":{"series_id":"99"}}}' }))
     .fetchAppEpisodeList(sid), /不一致/);

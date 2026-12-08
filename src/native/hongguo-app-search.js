@@ -1,5 +1,7 @@
 // Registered, signed App search; the caller chooses website/new-release fallback.
 const { signedSearchRequest, parseSearchInteger, requestJson } = require('./app-source');
+const { coverCandidates } = require('./cover-url.mjs');
+const { seasonMetadata } = require('./season-groups');
 const { getPlaybackDevice } = require('./playback-device');
 
 const SEARCH_TAB = 11;
@@ -17,16 +19,13 @@ function cleanTitle(value) {
 }
 
 function appCover(value) {
-  const url = String(value || '').trim();
-  if (!/^https?:\/\//i.test(url)) return '';
-  // The App returns HEIC variants that Chromium may not decode; leave them blank rather than a broken card.
-  return /\.heic(?:\?|$)/i.test(url) ? '' : url;
+  return coverCandidates(value)[0] || '';
 }
 
 async function defaultRequest(signed, deadline) {
   const remaining = Math.max(1, deadline - Date.now());
   try {
-    return await requestJson(signed.url, { method: 'GET', headers: signed.headers }, deadline, AbortSignal.timeout(remaining));
+    return await requestJson(signed.url, { method: 'GET', headers: signed.headers, preserveEpisodeIds: true }, deadline, AbortSignal.timeout(remaining));
   } catch (error) {
     const code = error.code === 'ETIMEDOUT' || error.name === 'AbortError' || error.name === 'TimeoutError' ? 'APP_TIMEOUT'
       : /未返回有效数据|空响应/i.test(error.message) ? 'APP_EMPTY'
@@ -57,9 +56,10 @@ function parseSearchPayload(payload, { page = 1 } = {}) {
     results.push({
       series_id: seriesId,
       series_title: title,
-      cover: appCover(video?.cover),
+      cover: appCover(video.cover || video.series_cover),
       episode_count: Number(video?.episode_cnt ?? video?.episode_count ?? 0) || 0,
       description: cleanTitle(video?.series_intro || video?.video_desc || cell?.series_intro || ''),
+      ...seasonMetadata(video),
       source: 'hongguo',
       url: `https://hongguoduanju.com/detail?series_id=${seriesId}`,
     });

@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Film, Play, RefreshCw } from './icons';
 import useMediaSources from './useMediaSources';
@@ -6,11 +7,9 @@ import { loadRandomPool, pickRandomDrama, playRecommendedDrama } from './randomD
 import './RandomDrama.css';
 
 export function DramaPoster({ item, className = '' }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [item?.cover]);
   return <div className={`drama-poster ${className}`}>
-    {item?.cover && !failed ? <img key={`${item.series_id}:${item.cover}`} src={item.cover} alt={`${item.series_title}海报`} onError={() => setFailed(true)} />
-      : <div className="drama-poster-fallback"><Film size={36} /><span>暂无海报</span></div>}
+    <CoverImage cover={item?.cover} alt={item?.series_title || ''}
+      fallback={<div className="drama-poster-fallback"><Film size={36} /><span>暂无海报</span></div>} />
   </div>;
 }
 

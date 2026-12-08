@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import useDialogKeyboard from './useDialogKeyboard';
 import './Browse.css';
@@ -132,7 +133,9 @@ function Browse({ onNavigate, active = true }) {
         setError(cached ? '刷新超时，仍显示上次片单；可重试或切换分类。' : '加载超时，请重试或切换分类。');
       }, LIST_TIMEOUT_MS);
       try {
-        const res = await window.electronAPI.browseList({ source, category: cat, genre: gen, page: pg, forceRefresh });
+        const first = pageCache.get(JSON.stringify([sourceRevision, source, cat, gen, 1]));
+        const res = await window.electronAPI.browseList({ source, category: cat, genre: gen, page: pg, forceRefresh,
+          catalogScope: 'browse', ...(pg > 1 && first?.catalogChannel ? { catalogChannel: first.catalogChannel } : {}) });
         if (request !== listRequest.current) return;
         setSourceUrl(res?.sourceUrl || fallbackUrl);
         if (!res?.success) throw new Error(res?.error || '来源暂时不可用');
@@ -140,6 +143,7 @@ function Browse({ onNavigate, active = true }) {
           results: Array.isArray(res.results) ? res.results : [],
           meta: { total: res.total || 0, totalPages: res.totalPages || 0, genres: res.genres || [], hasMore: res.hasMore === true },
           sourceUrl: res.sourceUrl || fallbackUrl,
+          catalogChannel: res.catalogChannel,
           savedAt: Date.now(),
         };
         rememberCatalogTitles(next.results);
@@ -220,7 +224,7 @@ function Browse({ onNavigate, active = true }) {
   };
 
   const gotoPage = (p) => {
-    const max = meta.totalPages || (source !== 'hongguo' ? page + (meta.hasMore ? 1 : 0) : 1);
+    const max = meta.totalPages || page + (meta.hasMore ? 1 : 0);
     const next = Math.min(Math.max(1, p), max);
     if (next === page) return;
     invalidateList();
@@ -444,11 +448,8 @@ function Browse({ onNavigate, active = true }) {
               >
                 <div className="browse-cover">
                   {item.rank > 0 && <span className="browse-rank-badge">第 {item.rank} 名</span>}
-                  {item.cover ? (
-                    <img src={item.cover} alt={item.series_title} loading="lazy" />
-                  ) : (
-                    <div className="cover-placeholder"><Film size={22} /></div>
-                  )}
+                  <CoverImage cover={item.cover} alt={item.series_title} loading="lazy"
+                    fallback={<div className="cover-placeholder"><Film size={22} /></div>} />
                   {(item.episode_label || item.episode_count > 0) && (
                     <span className="browse-ep-badge">{item.episode_label || `${item.episode_count} 集`}</span>
                   )}
@@ -499,7 +500,7 @@ function Browse({ onNavigate, active = true }) {
         </div>
       )}
 
-      {source !== 'hongguo' && !totalPages && (page > 1 || meta.hasMore) && <div className="browse-pager"><button className="pager-item" disabled={page <= 1 || loading} onClick={() => gotoPage(page - 1)}>上一页</button><span>第 {page} 页</span><button className="pager-item" disabled={!meta.hasMore || loading} onClick={() => gotoPage(page + 1)}>下一页</button></div>}
+      {!totalPages && (page > 1 || meta.hasMore) && <div className="browse-pager"><button className="pager-item" disabled={page <= 1 || loading} onClick={() => gotoPage(page - 1)}>上一页</button><span>第 {page} 页</span><button className="pager-item" disabled={!meta.hasMore || loading} onClick={() => gotoPage(page + 1)}>下一页</button></div>}
 
       {/* ===== 剧集详情抽屉 ===== */}
       {(detail || detailLoading) && (
@@ -526,7 +527,7 @@ function Browse({ onNavigate, active = true }) {
               <>
                 <div className="browse-drawer-body">
                   <div className="browse-drawer-info">
-                    {detail.cover && <img src={detail.cover} alt="" className="browse-drawer-cover" />}
+                    <CoverImage cover={detail.cover} alt="" className="browse-drawer-cover" />
                     <div className="browse-drawer-meta">
                       <div className="browse-drawer-count">
                         {mediaSourceLabel(detail.series_id, mediaSources)} · 共 {detail.total} 集 · 已下载 <b>{detail.completedCount}</b> 集
