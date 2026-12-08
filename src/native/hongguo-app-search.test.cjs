@@ -70,6 +70,15 @@ test('HEIC covers become a placeholder instead of a broken image', () => {
   assert.equal(result.results[0].cover, '');
 });
 
+test('known HEIC objects have two verified compatible CDN variants', () => {
+  const { coverCandidates } = require('./cover-url.mjs');
+  const cover = 'https://p3-reading-sign.fqnovelpic.com/novel-pic/example~original.heic?x-signature=old';
+  assert.deepEqual(coverCandidates(cover), [
+    'https://p3-novel.byteimg.com/novel-pic/example~tplv-shrink:640:0.image',
+    'https://p6-novel.byteimg.com/novel-pic/example~tplv-shrink:640:0.image',
+  ]);
+});
+
 test('the signed request uses branch-0 search headers and carries the keyword', async () => {
   let captured;
   const result = await searchApp('测试短剧', { request: async (signed, deadline) => {

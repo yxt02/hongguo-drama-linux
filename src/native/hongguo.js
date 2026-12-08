@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { URL } = require('node:url');
 const { normalizeDownloadQuality } = require('./download-quality');
 const { isPublicMediaUrl, webMediaRequestOptions } = require('./web-media-guard');
+const { seasonMetadata } = require('./season-groups');
 
 const API = "https://api5-normal-sinfonlineb.fqnovel.com";
 const UA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
@@ -282,6 +283,7 @@ function parseEpisodeListHtml(html, seriesId) {
     episode_count: expectedEpisodeCount(detail),
     web_accessible_episodes: webAccessibleEpisodes,
     episodes,
+    ...seasonMetadata(detail),
     source: 'web', // 标记来源，便于排查
   };
 }
@@ -535,7 +537,7 @@ function parseAppEpisodeDirectory(vd, sid, source) {
     return {
       vid, vid_index: vidIndex, title: item.title || '',
       series_id: sid, series_title: vd.series_title || '',
-      cover: item.cover_url || vd.series_cover || vd.cover_url || '',
+      cover: item.cover_url || item.episode_cover || item.cover || vd.series_cover || vd.cover_url || '',
       content_type: contentType || '1004',
       locked: item.disable_play === true || item.locked === true,
     };
@@ -552,6 +554,7 @@ function parseAppEpisodeDirectory(vd, sid, source) {
     description: vd.series_intro || '',
     total: episodes.length,
     episodes,
+    ...seasonMetadata(vd),
     source,
   };
 }

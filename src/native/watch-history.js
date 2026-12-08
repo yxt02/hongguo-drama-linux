@@ -1,3 +1,5 @@
+const seasons = require('./season-groups');
+
 function totalEpisodes(series) {
   return Math.max(Number(series?.total) || 0, series?.episodes?.length || 0);
 }
@@ -38,47 +40,15 @@ function applyEpisodeUpdate(record, oldSeries, freshSeries, now = Date.now()) {
     unreadEpisodes: Math.max(0, knownTotal - acknowledgedTotal), lastCheckedAt: now, lastCheckError: '' };
 }
 
-function seasonTitle(title) {
-  const text = String(title || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-  const match = text.match(/^(.*?)(?:第([一二三四五六七八九十百零两\d]+)[季部]|[（(]([一二三四五六七八九十百零两\d]+)[）)]|season(\d+))$/i);
-  if (!match) return { base: text, season: 1 };
-  const value = match[2] || match[3] || match[4];
-  let season = Number(value);
-  if (!Number.isFinite(season)) {
-    const digits = {零:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
-    let n = 0, digit = 0;
-    for (const char of value) {
-      if (char === '十' || char === '百') { n += (digit || 1) * (char === '十' ? 10 : 100); digit = 0; }
-      else digit = digits[char] || 0;
-    }
-    season = n + digit;
-  }
-  return { base: match[1], season };
-}
-
-function sourceOf(id) {
-  if (/^\d{6,30}$/.test(id)) return 'hongguo';
-  if (/^xifan:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+$/.test(id)) return 'xifan';
-  if (/^hema:\d+$/.test(id)) return 'hema';
-  return null;
-}
-
-// shortcut: independent sequels have no authoritative relation; only exact base titles with higher explicit seasons qualify.
 function findSequels(series, candidates) {
-  const current = seasonTitle(series.series_title);
-  const source = sourceOf(String(series.series_id));
-  if (!current.base || !source) return [];
-  const seen = new Set([String(series.series_id)]);
-  return candidates.filter(candidate => {
-    const id = String(candidate.series_id || '');
-    const next = seasonTitle(candidate.series_title);
-    if (seen.has(id) || sourceOf(id) !== source || next.base !== current.base || next.season <= current.season) return false;
-    seen.add(id);
-    return true;
-  }).slice(0, 10).map(candidate => ({ series_id: String(candidate.series_id), series_title: String(candidate.series_title) }));
+  const id = String(series.series_id);
+  if (!/^(?:\d{6,30}|xifan:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+|hema:\d+)$/.test(id)) return [];
+  const view = seasons.view([{ ...series, dismissed: false }], id, candidates);
+  return view.related.filter(candidate => candidate.number > view.currentNumber).slice(0, 10)
+    .map(({ series_id, series_title }) => ({ series_id, series_title }));
 }
 
-function sequelKeyword(series) { return seasonTitle(series.series_title).base; }
+function sequelKeyword(series) { return seasons.titleInfo(series.series_title).base; }
 
 function acknowledge(record, snapshot) {
   const knownTotal = record.knownTotal || 0;

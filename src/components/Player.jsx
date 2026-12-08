@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import useDialogKeyboard from './useDialogKeyboard';
 import SeasonSwitcher from './SeasonSwitcher';
@@ -1337,7 +1338,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
                     }}
                   >
                     <div className="series-row-cover">
-                      {s.cover ? <img src={s.cover} alt="" loading="lazy" /> : <Film size={14} />}
+                      <CoverImage cover={s.cover} alt="" loading="lazy" fallback={<Film size={14} />} />
                     </div>
                     <div className="series-row-body">
                       <div className="series-row-title">{s.series_title}</div>

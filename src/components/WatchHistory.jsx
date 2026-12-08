@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useEffect, useRef, useState } from 'react';
 import { Play, RefreshCw, Clock } from './icons';
 import './WatchHistory.css';
@@ -80,7 +81,8 @@ export default function WatchHistory({ active = true, onNavigate }) {
       <button className="btn btn-primary" onClick={() => onNavigate?.('browse')}>去发现短剧</button>
     </div> : <ul className="history-list">{rows.map(row => <li className="history-row" key={row.series_id}>
       <button className="history-resume" onClick={() => resume(row)} disabled={!!opening} aria-label={`继续观看 ${row.series_title} 第${row.vid_index}集${row.hasUpdates ? `，有更新${row.unreadEpisodes ? `，新增${row.unreadEpisodes}集` : '，发现疑似续作'}` : ''}`}>
-        {row.cover ? <img className="history-cover" src={row.cover} alt="" loading="lazy" /> : <span className="history-cover history-cover-empty"><Play size={20} /></span>}
+        <CoverImage cover={row.cover} className="history-cover" alt="" loading="lazy"
+          fallback={<span className="history-cover history-cover-empty"><Play size={20} /></span>} />
         <span className="history-copy">
           <span className="history-name">{row.hasUpdates && <span className="history-dot" role="img" aria-label="有更新" />}{row.series_title}</span>
           <span className="history-progress">看到第 {row.vid_index} 集 / 共 {row.total} 集 · {Math.floor((row.currentTime || 0) / 60)}:{String(Math.floor((row.currentTime || 0) % 60)).padStart(2, '0')}</span>

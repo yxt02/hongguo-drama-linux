@@ -18,28 +18,37 @@ function DramaFeed({ active = true, onNavigate }) {
   const [error, setError] = useState('');
   const [playError, setPlayError] = useState('');
   const [randomRefresh, setRandomRefresh] = useState(0);
+  const [nextPage, setNextPage] = useState(null);
+  const [channel, setChannel] = useState(null);
   const listController = useRef(null);
   const playController = useRef(null);
   const selected = items[index];
   const random = category === 'random';
 
-  const loadList = useCallback(async (forceRefresh = false) => {
+  const loadList = useCallback(async (forceRefresh = false, page = 1, catalogChannel = null) => {
     listController.current?.abort(); playController.current?.abort();
     const controller = new AbortController();
     listController.current = controller;
-    setResolving(false); setPlayError(''); setItems([]); setIndex(0); setError(''); setLoading(true);
+    setResolving(false); setPlayError(''); setError(''); setLoading(true);
+    if (page === 1) { setItems([]); setIndex(0); setNextPage(null); setChannel(null); }
     try {
       const result = await waitForRequest(window.electronAPI.browseList({
-        source: 'hongguo', category, page: 1, forceRefresh,
+        source: 'hongguo', category, page, forceRefresh, catalogScope: 'feed',
+        ...(catalogChannel ? { catalogChannel } : {}),
       }), { signal: controller.signal, message: '热播榜加载超时，请重试' });
       if (controller.signal.aborted) return;
       if (!result?.success) throw new Error(result?.error || '热播榜暂时不可用');
-      const seen = new Set();
-      setItems((Array.isArray(result.results) ? result.results : []).filter(item => {
-        const id = String(item?.series_id || '');
-        if (!/^\d{6,30}$/.test(id) || typeof item.series_title !== 'string' || !item.series_title.trim() || seen.has(id)) return false;
-        seen.add(id); return true;
-      }));
+      if (result.page != null && Number(result.page) !== page) throw new Error('来源返回的页码不同，请刷新片单');
+      setItems(previous => {
+        const seen = new Set(previous.map(item => String(item.series_id)));
+        return [...previous, ...(Array.isArray(result.results) ? result.results : []).filter(item => {
+          const id = String(item?.series_id || '');
+          if (!/^\d{6,30}$/.test(id) || typeof item.series_title !== 'string' || !item.series_title.trim() || seen.has(id)) return false;
+          seen.add(id); return true;
+        })];
+      });
+      if (page === 1) setChannel(result.catalogChannel || null);
+      setNextPage(page < 50 && (result.hasMore === true || (result.hasMore == null && result.totalPages > page)) ? page + 1 : null);
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause.message || '热播榜加载失败，请重试');
     } finally { if (!controller.signal.aborted) setLoading(false); }
@@ -66,7 +75,7 @@ function DramaFeed({ active = true, onNavigate }) {
     setPlayError(''); setIndex(next);
   };
 
-  const introduction = selected?.intro || selected?.series_intro;
+  const introduction = selected?.description || selected?.intro || selected?.series_intro;
   const upcoming = items.slice(index + 1, index + 5);
   return <section className="drama-feed" aria-label="热播推荐">
     <header className="drama-feed-header">
@@ -79,17 +88,17 @@ function DramaFeed({ active = true, onNavigate }) {
       <button className={`browse-cat drama-random-tab ${random ? 'active' : ''}`} aria-pressed={random} onClick={() => setCategory('random')}>摇一摇</button>
     </div>
     {random ? <RandomDrama active={active} refreshKey={randomRefresh} onNavigate={onNavigate} /> : <>
-      <div className="drama-feed-list-meta"><p>红果公开热播榜{items.length > 0 ? ` · 本次 ${items.length} 部` : ''}</p><span>按来源榜单顺序</span></div>
-      {loading && <div className="drama-feed-state" role="status"><RefreshCw size={24} className="spin" /><p>正在加载真实热播片单…</p>
+      <div className="drama-feed-list-meta"><p>红果热播榜{items.length > 0 ? ` · 已加载 ${items.length} 部` : ''}</p><span>按来源榜单顺序</span></div>
+      {loading && !selected && <div className="drama-feed-state" role="status"><RefreshCw size={24} className="spin" /><p>正在加载真实热播片单…</p>
         <button className="btn btn-outline" onClick={() => { listController.current?.abort(); setLoading(false); setError('已取消加载，可以重试或切换榜单。'); }}>取消加载</button>
       </div>}
-      {!loading && (error || !selected) && <div className="drama-feed-state" role={error ? 'alert' : 'status'}>
+      {!loading && !selected && <div className="drama-feed-state" role={error ? 'alert' : 'status'}>
         <Film size={32} /><h3>{error ? '暂时没能加载热播榜' : '这个榜单暂未返回剧集'}</h3>
         {error && <p>{error}</p>}
         <div className="drama-feed-actions"><button className="btn btn-primary" onClick={() => loadList(true)}>重新加载</button>
           {onNavigate && <button className="btn btn-outline" onClick={() => onNavigate('download')}>按剧名搜索</button>}</div>
       </div>}
-      {!loading && selected && <>
+      {selected && <>
         <div className="drama-feed-feature">
           <DramaPoster item={selected} />
           <div className="drama-feed-copy">
@@ -108,14 +117,16 @@ function DramaFeed({ active = true, onNavigate }) {
           <div className="drama-feed-actions" role="group" aria-label="切换推荐短剧">
             <button className="btn btn-outline" disabled={index === 0 || resolving} onClick={() => selectItem(index - 1)}>上一部</button>
             <button className="btn btn-outline" disabled={index === items.length - 1 || resolving} onClick={() => selectItem(index + 1)}>下一部</button>
+            {nextPage && <button className="btn btn-outline" disabled={loading || resolving}
+              onClick={() => loadList(false, nextPage, channel)}>{loading ? '正在加载…' : '加载更多'}</button>}
           </div>
         </div>
         {upcoming.length > 0 ? <div className="drama-feed-upcoming"><h4>接下来看看</h4><div className="drama-feed-upcoming-list">
           {upcoming.map((item, offset) => <button key={item.series_id} className="drama-feed-next" disabled={resolving} onClick={() => selectItem(index + offset + 1)}>
             <DramaPoster item={item} /><span><strong>{item.series_title}</strong><small>{item.rank > 0 ? `榜单第 ${item.rank} 名` : `片单第 ${index + offset + 2} 部`}</small></span>
           </button>)}
-        </div></div> : <p className="drama-feed-hint">已到本次片单末尾，换个榜单，或摇一摇发现新故事。</p>}
-        <p className="drama-feed-source">榜单来自红果公开页面，不是账号个性化推荐。</p>
+        </div></div> : !nextPage && <p className="drama-feed-hint">已到榜单末尾。</p>}
+        {error && <p role="alert" className="drama-inline-error">{error}</p>}
       </>}
     </>}
   </section>;

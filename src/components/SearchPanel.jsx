@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useState, useRef, useEffect } from 'react';
 import './HongguoDownload.css';
 import { Search, Film, RefreshCw, ExternalLink } from './icons';
@@ -250,13 +251,8 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
                 title={`点击查看并下载：${item.series_title}`}
               >
                 <div className="search-cover">
-                  {item.cover ? (
-                    <img src={item.cover} alt={item.series_title} loading="lazy" />
-                  ) : (
-                    <div className="cover-placeholder">
-                      <Film size={22} />
-                    </div>
-                  )}
+                  <CoverImage cover={item.cover} alt={item.series_title} loading="lazy"
+                    fallback={<div className="cover-placeholder"><Film size={22} /></div>} />
                 </div>
                 <div className="search-card-body">
                   <div className="search-card-title">{item.series_title}</div>

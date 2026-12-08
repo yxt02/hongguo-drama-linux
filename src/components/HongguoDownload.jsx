@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useState, useRef, useEffect } from 'react';
 import './HongguoDownload.css';
 import { Film, Download, CheckSquare, Square, RefreshCw, Folder, Link2, Search, Play } from './icons';
@@ -314,7 +315,7 @@ function HongguoDownload({ onNavigate, active = true }) {
           <div className="series-header">
             <div className="series-info">
               {seriesData.cover ? (
-                <img src={seriesData.cover} alt={seriesData.series_title} className="series-cover" />
+                <CoverImage cover={seriesData.cover} alt={seriesData.series_title} className="series-cover" />
               ) : (
                 <div className="series-cover-placeholder">
                   <Film size={28} />
