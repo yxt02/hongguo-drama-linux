@@ -328,6 +328,7 @@ function HongguoDownload({ onNavigate, active = true }) {
                   <span className="badge">共 {seriesData.total} 集</span>
                   <span className="badge badge-secondary">已选 {selectedVids.size} 集</span>
                 </div>
+                {seriesData.stale && <p className="settings-hint" role="status">目录刷新失败，显示上次保存的分集。</p>}
               </div>
             </div>
 

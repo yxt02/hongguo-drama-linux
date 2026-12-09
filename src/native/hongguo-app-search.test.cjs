@@ -63,6 +63,17 @@ test('App search parses titles, ids, covers and cursors', () => {
   assert.deepEqual(result.cursor, { search_id: 'sid-1', passback: 'pb-1', next_offset: 20 });
 });
 
+test('App search omits collections and commentary, retaining standalone dramas with a directory', () => {
+  const result = parseSearchPayload({ ...payload, search_tabs: [{ ...payload.search_tabs[0], data: [
+    { video_data: [{ series_id: '121', content_type: 1003, title: '同名合集' }] },
+    { video_data: [{ series_id: '122', content_type: 1001, video_category_type: 'pugc_push_video', title: '解说' }] },
+    { video_data: [{ series_id: '121', content_type: '1003' },
+      { series_id: '123', content_type: 1004, episode_cnt: 77, title: '第一季' }] },
+    { video_data: [{ series_id: '124', content_type: 1001, episode_cnt: 1, title: '单集剧' }] },
+  ] }] });
+  assert.deepEqual(result.results.map(row => row.series_id), ['123', '124']);
+});
+
 test('HEIC covers become a placeholder instead of a broken image', () => {
   const result = parseSearchPayload({ ...payload, search_tabs: [{ ...payload.search_tabs[0], data: [
     { search_high_light: { title: { text: 'HEIC 剧' } }, video_data: [{ series_id: '456', cover: 'https://img.example/a.heic?x=1' }] },

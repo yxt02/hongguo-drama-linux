@@ -485,6 +485,25 @@ function visibleSeries() {
   return seriesRegistry.filter((s) => !s.dismissed);
 }
 
+async function loadSeriesDirectory(seriesId) {
+  let data;
+  try {
+    data = await hongguo.fetchEpisodeList(seriesId);
+  } catch (error) {
+    if (!/^\d{1,30}$/.test(seriesId)) throw error;
+    const saved = visibleSeries().find(entry => String(entry.series_id) === seriesId && entry.updatedAt > 0);
+    const episodes = saved?.episodes;
+    if (!episodes?.length || saved.total !== episodes.length ||
+        new Set(episodes.map(episode => episode.vid)).size !== episodes.length ||
+        episodes.some((episode, index) => episode.vid_index !== index + 1 || !/^[1-9]\d{0,29}$/.test(episode.vid))) {
+      throw error;
+    }
+    return { ...saved, stale: true };
+  }
+  upsertSeriesRegistry(data);
+  return data;
+}
+
 // ===== 下载队列调度 =====
 // 说明：这里必须「立即返回」。早期实现写成 `await executeDownload(task)`，
 // 会让一次调用只启动一个任务、并一直阻塞到该任务结束，
@@ -840,8 +859,7 @@ function sendToRenderer(channel, payload) {
 ipcMain.handle('hongguo-resolve', async (event, input) => {
   try {
     const seriesId = await hongguo.resolveSeriesId(input);
-    const data = await hongguo.fetchEpisodeList(seriesId);
-    upsertSeriesRegistry(data);
+    const data = await loadSeriesDirectory(String(seriesId));
     return { success: true, data };
   } catch (error) {
     console.error('[Hongguo] 解析失败:', error.message);
@@ -1185,8 +1203,7 @@ ipcMain.handle('search-series', (_event, keyword, options) => searchSeriesForSou
 ipcMain.handle('search-resolve', async (event, seriesId) => {
   try {
     if (!seriesId) return { success: false, error: '缺少 series_id' };
-    const data = await hongguo.fetchEpisodeList(String(seriesId));
-    upsertSeriesRegistry(data);
+    const data = await loadSeriesDirectory(String(seriesId));
     return { success: true, data };
   } catch (error) {
     console.error('[Search] 拉取分集失败:', error.message);

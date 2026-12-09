@@ -1,6 +1,9 @@
 // Episode lists must belong to the requested series; no first-key/first-item fallback.
 const assert = require('node:assert/strict');
 const axios = require('axios');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const vm = require('node:vm');
 const { fetchEpisodeList, fetchEpisodeListFromWeb } = require('../src/native/hongguo');
 const appSource = require('../src/native/app-source');
 const playerPage = (detail, data = {}, before = {}, route = 'player_(series_id)/(vid)/page') => `<script>window._ROUTER_DATA=${JSON.stringify({
@@ -94,6 +97,21 @@ const playerPage = (detail, data = {}, before = {}, route = 'player_(series_id)/
       axios.get = async () => ({ data: playerPage({ series_id: newId, episode_cnt: 71, vid_list: rows }) });
       await assert.rejects(fetchEpisodeList(newId), /分集目录读取失败/);
     }
+    await assert.rejects(fetchEpisodeListFromWeb(newId), error => error.code === 'WEB_PREVIEW_ONLY');
+    await assert.rejects(fetchEpisodeList(newId), /官网仅提供预览/);
+
+    const main = readFileSync(resolve(__dirname, '../main.js'), 'utf8');
+    const saved = { series_id: newId, updatedAt: 123, total: 2, episodes: [
+      { vid: '11', vid_index: 1 }, { vid: '12', vid_index: 2, locked: true },
+    ] };
+    const context = vm.createContext({ hongguo: { fetchEpisodeList },
+      visibleSeries: () => [saved], upsertSeriesRegistry: () => assert.fail('unavailable upstream must not overwrite saved data') });
+    vm.runInContext(main.slice(main.indexOf('async function loadSeriesDirectory('), main.indexOf('// ===== 下载队列调度')), context);
+    const fallback = await context.loadSeriesDirectory(newId);
+    assert.equal(fallback.stale, true);
+    assert.deepEqual(fallback.episodes, saved.episodes);
+    saved.episodes[1].vid_index = 3;
+    await assert.rejects(context.loadSeriesDirectory(newId), /分集目录读取失败/);
   } finally {
     axios.get = originalGet; axios.post = originalPost;
     appSource.fetchAppEpisodeList = originalAppDirectory;

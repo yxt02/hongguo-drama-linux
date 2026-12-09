@@ -253,6 +253,10 @@ function parseEpisodeListHtml(html, seriesId) {
     throw new Error('官网返回的剧集与请求不一致或缺少剧集身份');
   }
   if (!Array.isArray(detail.vid_list)) throw new Error('官网页面未找到分集数据（vid_list）');
+  if (detail.vid_list.length && detail.vid_list.every(vid =>
+    typeof vid === 'string' && /^v1_[A-Za-z0-9_-]+$/.test(vid))) {
+    throw Object.assign(new Error('官网仅提供预览，未公开完整分集目录'), { code: 'WEB_PREVIEW_ONLY' });
+  }
   const vids = detail.vid_list.map(episodeId);
   if (vids.some(vid => !/^\d{1,30}$/.test(vid)) || new Set(vids).size !== vids.length) {
     throw new Error('官网分集数据异常');
@@ -480,7 +484,9 @@ async function fetchEpisodeListFromWeb(seriesId, deadline = 0) {
     ].map(run => run().then(html => parseEpisodeListHtml(html, id)));
     attempts.forEach(promise => promise.catch(() => {}));
     try { return await Promise.any(attempts); }
-    catch (aggregate) { throw aggregate.errors?.[0] || aggregate; }
+    catch (aggregate) {
+      throw aggregate.errors?.find(error => error.code === 'WEB_PREVIEW_ONLY') || aggregate.errors?.[0] || aggregate;
+    }
     finally { controller.abort(); }
   };
   // A healthy page normally returns in well under a second. Do not leave the user
@@ -507,6 +513,8 @@ async function fetchEpisodeListFromWeb(seriesId, deadline = 0) {
   try { return await Promise.any([first, hedge]); }
   catch (aggregate) {
     const nested = (aggregate.errors || [aggregate]).flatMap(error => error?.errors || [error]);
+    const preview = nested.find(error => error?.code === 'WEB_PREVIEW_ONLY');
+    if (preview) throw preview;
     const second = nested.find(error => error !== firstError) || nested[0] || aggregate;
     throw new Error(`${describeWebLoadError(firstError)}；重试失败：${describeWebLoadError(second)}`);
   }

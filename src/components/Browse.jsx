@@ -532,6 +532,7 @@ function Browse({ onNavigate, active = true }) {
                       <div className="browse-drawer-count">
                         {mediaSourceLabel(detail.series_id, mediaSources)} · 共 {detail.total} 集 · 已下载 <b>{detail.completedCount}</b> 集
                       </div>
+                      {detail.stale && <div className="browse-drawer-sub" role="status">目录刷新失败，显示上次保存的分集。</div>}
                       {detail.web_accessible_episodes != null && detail.web_accessible_episodes < detail.total && (
                         <div className="browse-drawer-sub">默认使用 App 高清源，完整目录均可尝试取源，具体可播情况以 App 接口返回为准。</div>
                       )}

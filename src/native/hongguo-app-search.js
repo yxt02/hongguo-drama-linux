@@ -46,8 +46,9 @@ function parseSearchPayload(payload, { page = 1 } = {}) {
   const seen = new Set(), results = [];
   for (const cell of Array.isArray(tab.data) ? tab.data : []) {
     const video = (Array.isArray(cell?.video_data) ? cell.video_data : [])
-      .find(item => /^\d{1,30}$/.test(String(item?.series_id || '')));
-    // Header/ad/search-suggestion cells have no video_data; their book_id is not a drama.
+      .find(item => /^\d{1,30}$/.test(String(item?.series_id || '')) &&
+        Number(item.content_type) !== 1003 && item.video_category_type !== 'pugc_push_video');
+    // Collection cards and commentary clips carry series IDs too, but have no drama directory.
     if (!video) continue;
     const seriesId = String(video.series_id);
     const title = cleanTitle(cell?.search_high_light?.title?.text || video.title || cell?.cell_name || '');
