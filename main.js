@@ -195,10 +195,10 @@ function getDefaultSettings() {
     // ===== 网络代理 =====
     // proxy_enabled: 是否启用代理（关闭时忽略系统代理，直连）
     // proxy_mode:    system=跟随系统/环境变量 · custom=手动指定 · direct=强制直连
-    proxy_enabled: false,
+    proxy_enabled: true,
     proxy_mode: 'system',
-    proxy_host: '127.0.0.1',
-    proxy_port: 7890,
+    proxy_host: '',
+    proxy_port: '',
     proxy_username: '',
     proxy_password: '',
   };
@@ -208,6 +208,9 @@ const proxyEnvKeys = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 
 // Applying direct or custom mode mutates the process environment. Keep the
 // startup values so switching back to system mode works in the same session.
 const startupProxyEnv = Object.fromEntries(proxyEnvKeys.map(key => [key, process.env[key]]));
+const startupHttpProxy = startupProxyEnv.http_proxy || startupProxyEnv.HTTP_PROXY;
+const startupHttpsProxy = startupProxyEnv.https_proxy || startupProxyEnv.HTTPS_PROXY;
+const startupAllProxy = startupProxyEnv.all_proxy || startupProxyEnv.ALL_PROXY;
 
 /**
  * 计算当前生效的代理 URL。
@@ -226,29 +229,27 @@ function resolveProxyConfig(settings) {
     return { mode: 'direct', url: null };
   }
   if (mode === 'custom') {
-    let host = String(s.proxy_host || '').trim();
+    const host = String(s.proxy_host || '').trim();
     const port = String(s.proxy_port || '').trim();
-    if (!host) return { mode: 'custom', url: null };
-    // 容错：用户可能直接粘贴了 http://host:port 甚至带账号密码
-    let protocol = 'http';
-    const scheme = host.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
-    if (scheme) {
-      protocol = scheme[1].toLowerCase();
-      host = host.slice(scheme[0].length);
+    try {
+      if (!host || (port && (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535))) {
+        return { mode, url: null };
+      }
+      const url = new URL(host.includes('://') ? host : `http://${host}`);
+      if (!['http:', 'https:'].includes(url.protocol) || url.pathname !== '/' || url.search || url.hash) {
+        return { mode, url: null };
+      }
+      if (port) url.port = port;
+      if (s.proxy_username) {
+        url.username = String(s.proxy_username).trim();
+        url.password = String(s.proxy_password || '');
+      }
+      return { mode, url: url.href.slice(0, -1) };
+    } catch (_) {
+      return { mode, url: null };
     }
-    host = host.replace(/\/+$/, '');
-    if (!port && !/:\d+$/.test(host)) return { mode: 'custom', url: null };
-
-    const username = String(s.proxy_username || '').trim();
-    const password = String(s.proxy_password || '');
-    let auth = '';
-    if (username) {
-      auth = encodeURIComponent(username) + ':' + encodeURIComponent(password) + '@';
-    }
-    return { mode: 'custom', url: `${protocol}://${auth}${host}${port ? ':' + port : ''}` };
   }
-  const envUrl = proxyEnvKeys.map(key => startupProxyEnv[key]).find(Boolean) || null;
-  return { mode: 'system', url: envUrl };
+  return { mode: 'system', url: startupHttpsProxy || startupAllProxy || null };
 }
 
 function publicProxyUrl(value) {
@@ -284,11 +285,20 @@ async function applyProxyToSession(resolved) {
     if (!ses) return;
     if (resolved.mode === 'direct') {
       await ses.setProxy({ mode: 'direct' });
-    } else if (resolved.url) {
-      const proxy = new URL(resolved.url);
-      const bypass = resolved.mode === 'system' ? process.env.no_proxy || process.env.NO_PROXY : '';
-      await ses.setProxy({ mode: 'fixed_servers', proxyRules: `${proxy.protocol}//${proxy.host}`,
+    } else if (resolved.mode === 'custom' && resolved.url) {
+      await ses.setProxy({ mode: 'fixed_servers', proxyRules: resolved.url });
+    } else if (resolved.mode === 'system' && (startupHttpProxy || resolved.url)) {
+      const rules = [];
+      for (const [scheme, value] of [['http', startupHttpProxy || startupAllProxy], ['https', resolved.url]]) {
+        if (!value) continue;
+        const proxy = new URL(value.includes('://') ? value : `${scheme}://${value}`);
+        rules.push(`${scheme}=${proxy.protocol}//${proxy.host}`);
+      }
+      const bypass = process.env.no_proxy || process.env.NO_PROXY;
+      await ses.setProxy({ mode: 'fixed_servers', proxyRules: rules.join(';'),
         ...(bypass ? { proxyBypassRules: bypass } : {}) });
+    } else if (resolved.mode === 'custom') {
+      await ses.setProxy({ mode: 'direct' });
     } else {
       await ses.setProxy({ mode: 'system' });
     }
@@ -3274,6 +3284,8 @@ ipcMain.handle('save-settings', async (event, settings) => {
   try {
     const wasCheckingUpdates = getCurrentSettings().app_updates_enabled !== false;
     const merged = { ...getDefaultSettings(), ...(settings || {}), custom_sources:getCurrentSettings().custom_sources };
+    const proxy = resolveProxyConfig(merged);
+    if (proxy.mode === 'custom' && !proxy.url) return { success: false, error: '请填写代理地址和端口' };
     merged.download_quality = normalizeDownloadQuality(merged.download_quality);
     merged.playback_quality = normalizeDownloadQuality(merged.playback_quality);
     merged.auto_delete_watched = false; // Automatic cache cleanup never deletes manual downloads.
@@ -3314,7 +3326,7 @@ ipcMain.handle('test-proxy', async (event, draft) => {
   let proxyOption = false;
   if (resolved.url) {
     try {
-      const url = new URL(resolved.url);
+      const url = new URL(resolved.url.includes('://') ? resolved.url : `https://${resolved.url}`);
       proxyOption = { protocol: url.protocol.replace(':', ''), host: url.hostname, port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80) };
       if (url.username) proxyOption.auth = { username: decodeURIComponent(url.username), password: decodeURIComponent(url.password) };
     } catch (_) { return { success: false, error: '代理地址格式无效' }; }

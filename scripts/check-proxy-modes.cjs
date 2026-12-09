@@ -7,7 +7,9 @@ const vm = require('node:vm');
 async function main() {
   const mainSource = readFileSync(resolve(__dirname, '../main.js'), 'utf8');
   const inheritedProxy = 'http://proxy.example:7893';
-  const env = { https_proxy: inheritedProxy, ALL_PROXY: inheritedProxy, NO_PROXY: 'localhost,127.0.0.1' };
+  const httpProxy = 'http://http-only.example:8080';
+  const env = { https_proxy: inheritedProxy, HTTP_PROXY: httpProxy, ALL_PROXY: 'http://fallback.example:9090',
+    NO_PROXY: 'localhost,127.0.0.1' };
   const chromium = [];
   const requests = [];
   const handlers = new Map();
@@ -33,17 +35,19 @@ async function main() {
   assert.equal(env.https_proxy, undefined, 'testing a draft must not change active proxy settings');
 
   const custom = context.resolveProxyConfig({ proxy_enabled: true, proxy_mode: 'custom',
-    proxy_host: 'other.example', proxy_port: '8888' });
+    proxy_host: 'http://other.example:8080', proxy_port: '8888' });
   context.applyProxyToEnv(custom);
   assert.equal(env.https_proxy, 'http://other.example:8888');
+  assert.equal(context.resolveProxyConfig({ proxy_enabled: true, proxy_mode: 'custom',
+    proxy_host: 'other.example', proxy_port: '99999' }).url, null);
 
   const system = context.resolveProxyConfig(draft);
   context.applyProxyToEnv(system);
   await context.applyProxyToSession(system);
   assert.equal(env.https_proxy, inheritedProxy);
-  assert.equal(env.ALL_PROXY, inheritedProxy);
+  assert.equal(env.ALL_PROXY, 'http://fallback.example:9090');
   assert.equal(env.HTTPS_PROXY, undefined);
-  assert.equal(chromium.at(-1).proxyRules, inheritedProxy);
+  assert.equal(chromium.at(-1).proxyRules, `http=${httpProxy};https=${inheritedProxy}`);
   assert.equal(chromium.at(-1).proxyBypassRules, env.NO_PROXY);
   console.log('PASS direct, custom and system proxy switching');
 }

@@ -15,7 +15,7 @@ const FORMAT_PRESETS = [
 ];
 
 const PROXY_MODES = [
-  { value: 'system', label: '跟随系统', desc: '使用系统 / 环境变量里已有的代理设置' },
+  { value: 'system', label: '跟随系统', desc: '读取本机启动环境中的代理。没有代理时可直接联网' },
   { value: 'custom', label: '手动指定', desc: '自己填写代理地址与端口（支持 HTTP/HTTPS 代理）' },
   { value: 'direct', label: '强制直连', desc: '忽略一切代理，直接连接' },
 ];
@@ -133,8 +133,8 @@ function SettingsPage({ active = true, preview = false }) {
     setProxyDraft({
       proxy_enabled: settings.proxy_enabled === true,
       proxy_mode: settings.proxy_mode || 'system',
-      proxy_host: settings.proxy_host || '127.0.0.1',
-      proxy_port: settings.proxy_port || 7890,
+      proxy_host: settings.proxy_host || '',
+      proxy_port: settings.proxy_port || '',
       proxy_username: settings.proxy_username || '',
       proxy_password: settings.proxy_password || '',
     });
@@ -283,7 +283,7 @@ function SettingsPage({ active = true, preview = false }) {
             </button>
           </div>
           <p className="settings-hint">
-            本机有代理（Clash / V2rayN 等）时在这里填上，解析剧集与下载视频都会走该代理。保存后立即生效，无需重启。
+            可跟随本机设置、填写自己的代理，或强制直连。保存后立即生效。
           </p>
         </div>
 
@@ -376,7 +376,7 @@ function SettingsPage({ active = true, preview = false }) {
                         type="text"
                         className="input-field"
                         aria-label="代理服务器地址"
-                        placeholder="127.0.0.1"
+                        placeholder="本机使用的代理地址"
                         value={proxyDraft.proxy_host}
                         disabled={!proxyDraft.proxy_enabled}
                         onChange={(e) => patchDraft('proxy_host', e.target.value)}
@@ -386,7 +386,7 @@ function SettingsPage({ active = true, preview = false }) {
                         type="number"
                         className="input-field proxy-port"
                         aria-label="代理端口"
-                        placeholder="7890"
+                        placeholder="端口"
                         min="1"
                         max="65535"
                         value={proxyDraft.proxy_port}
