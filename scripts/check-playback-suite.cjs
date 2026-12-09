@@ -7,6 +7,7 @@ const checks = [
   "../src/native/hongguo-app-search.test.cjs",
   "../src/native/hongguo-app-new.test.cjs",
   "check-upstream-source-ipc.cjs",
+  "check-proxy-modes.cjs",
   "check-app-catalog.cjs",
   "check-app-source-recovery.cjs",
   "check-hls-space.cjs",

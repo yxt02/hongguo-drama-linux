@@ -204,6 +204,11 @@ function getDefaultSettings() {
   };
 }
 
+const proxyEnvKeys = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'];
+// Applying direct or custom mode mutates the process environment. Keep the
+// startup values so switching back to system mode works in the same session.
+const startupProxyEnv = Object.fromEntries(proxyEnvKeys.map(key => [key, process.env[key]]));
+
 /**
  * 计算当前生效的代理 URL。
  * 返回 { mode, url }：
@@ -242,10 +247,7 @@ function resolveProxyConfig(settings) {
     }
     return { mode: 'custom', url: `${protocol}://${auth}${host}${port ? ':' + port : ''}` };
   }
-  // system：以环境变量为准
-  const envUrl =
-    process.env.HTTPS_PROXY || process.env.https_proxy ||
-    process.env.HTTP_PROXY || process.env.http_proxy || null;
+  const envUrl = proxyEnvKeys.map(key => startupProxyEnv[key]).find(Boolean) || null;
   return { mode: 'system', url: envUrl };
 }
 
@@ -268,10 +270,10 @@ function publicProxyError(message, settings, resolved) {
  * 因此红果 API 解析与视频下载都会走代理，无需改动业务代码。
  */
 function applyProxyToEnv(resolved) {
-  const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'];
-  for (const k of keys) {
-    if (resolved.url) process.env[k] = resolved.url;
-    else delete process.env[k];
+  for (const key of proxyEnvKeys) {
+    const value = resolved.mode === 'system' ? startupProxyEnv[key] : resolved.url;
+    if (value) process.env[key] = value;
+    else delete process.env[key];
   }
 }
 
@@ -282,8 +284,11 @@ async function applyProxyToSession(resolved) {
     if (!ses) return;
     if (resolved.mode === 'direct') {
       await ses.setProxy({ mode: 'direct' });
-    } else if (resolved.mode === 'custom' && resolved.url) {
-      await ses.setProxy({ mode: 'fixed_servers', proxyRules: resolved.url });
+    } else if (resolved.url) {
+      const proxy = new URL(resolved.url);
+      const bypass = resolved.mode === 'system' ? process.env.no_proxy || process.env.NO_PROXY : '';
+      await ses.setProxy({ mode: 'fixed_servers', proxyRules: `${proxy.protocol}//${proxy.host}`,
+        ...(bypass ? { proxyBypassRules: bypass } : {}) });
     } else {
       await ses.setProxy({ mode: 'system' });
     }
@@ -3305,23 +3310,19 @@ ipcMain.handle('test-proxy', async (event, draft) => {
     return { success: false, error: '请填写完整的代理地址与端口' };
   }
 
-  // 按当前配置构造 axios 选项：custom 显式指定，system 交给环境变量，direct 关闭
-  let proxyOption;
-  if (resolved.mode === 'direct') {
-    proxyOption = false;
-  } else if (resolved.mode === 'custom') {
+  // Test the draft itself, even if the running app is still in direct mode.
+  let proxyOption = false;
+  if (resolved.url) {
     try {
       const url = new URL(resolved.url);
       proxyOption = { protocol: url.protocol.replace(':', ''), host: url.hostname, port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80) };
       if (url.username) proxyOption.auth = { username: decodeURIComponent(url.username), password: decodeURIComponent(url.password) };
     } catch (_) { return { success: false, error: '代理地址格式无效' }; }
-  } else {
-    proxyOption = null; // 交给 proxy-from-env 读环境变量
   }
 
   const started = Date.now();
   try {
-    const res = await axios.get('https://www.baidu.com', {
+    const res = await axios.get('https://hongguoduanju.com/', {
       timeout: 12000,
       proxy: proxyOption,
       headers: { 'User-Agent': 'Mozilla/5.0' },
