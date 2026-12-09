@@ -1651,9 +1651,6 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
         </div>
       )}
 
-      {detail?.web_accessible_episodes != null && detail.web_accessible_episodes < detail.total && (
-        <p className="player-tips">默认使用 App 高清源播放全部目录中的分集，具体可播情况以 App 接口返回为准。</p>
-      )}
 
       {episodes.some((ep) => ep.locked) && <p className="player-tips">锁定集需在来源平台解锁，本应用不提供解锁；连播会跳过锁定集。</p>}
 

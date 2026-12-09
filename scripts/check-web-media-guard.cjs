@@ -34,17 +34,6 @@ function mainFixture(root, calls, marked) {
   return context;
 }
 
-function provider(mediaUrl) {
-  const data = { loaderData: { 'player_(series_id)/(vid)/page': { isSuccess: true, vid: '11', series_id: '1',
-    seriesDetail: { series_id: '1' }, publicVideoSeo: { available: true, itemId: '11', seriesId: '1' } } } };
-  const html = `<script>window._ROUTER_DATA=${JSON.stringify(data)}</script><script type="application/ld+json">${JSON.stringify({
-    '@type': 'VideoObject', url: 'https://hongguoduanju.com/player/1/11', contentUrl: mediaUrl })}</script>`;
-  const context = { module: { exports: {} }, Buffer, URL, URLSearchParams, AbortSignal, setTimeout, clearTimeout,
-    process: { env: {} }, console: { warn() {} },
-    require: n => n === 'axios' ? { get: async () => ({ data: html }) } : req(n) };
-  vm.runInNewContext(fs.readFileSync(nativePath, 'utf8'), context);
-  return context.module.exports;
-}
 function guardWithDns(addresses, answer = '8.8.8.8', resolver) {
   const context = { module: { exports: {} }, URL, setTimeout, clearTimeout,
     require: n => n === 'node:dns' ? { lookup: (_host, _options, callback) => callback(null, addresses) }
@@ -150,10 +139,6 @@ const checks = [
         error => error.code === 'ERR_WEB_MEDIA_ADDRESS');
       assert.equal(hits, 1, 'a proxy socket is trusted only for requests still using the proxy');
     } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
-  }],
-  ['provider rejects local/private URLs and retains valid CDN hostnames', async () => {
-    for (const url of privateUrls) assert.equal(await provider(url).fetchPlayUrlFromWeb('11', '1'), null, url);
-    for (const url of publicUrls) assert.equal((await provider(url).fetchPlayUrlFromWeb('11', '1')).url, url);
   }],
   ['URL guard covers mapped IPv6 without confusing CDN names with IP prefixes', () => {
     const guard = req(guardPath);

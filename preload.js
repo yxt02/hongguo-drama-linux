@@ -46,7 +46,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 搜索（内嵌浏览器嗅探）
   searchSeries: (keyword, options) => ipcRenderer.invoke('search-series', keyword, options),
-  searchResolve: (seriesId) => ipcRenderer.invoke('search-resolve', seriesId),
+  searchResolve: (seriesId, selection) => ipcRenderer.invoke('search-resolve', seriesId, selection),
   searchWindowShow: (visible, sourceUrl) => ipcRenderer.invoke('search-window-show', visible, sourceUrl),
   discoverSeriesSeasons: (seriesId) => ipcRenderer.invoke('discover-series-seasons', seriesId),
   getSeriesSeasons: (seriesId) => ipcRenderer.invoke('get-series-seasons', seriesId),

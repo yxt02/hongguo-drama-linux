@@ -242,25 +242,25 @@ function Browse({ onNavigate, active = true }) {
     setRangeInput('');
     setRangeError('');
     try {
-      const res = await window.electronAPI.searchResolve(item.series_id);
+      const res = await window.electronAPI.searchResolve(item.series_id, { series_title: item.series_title, episode_count: item.episode_count, season_index: item.season_index, publisher: item.publisher, studio: item.studio });
       if (request !== detailRequest.current) return;
       if (!res || !res.success) {
-        showToast((res && res.error) || '拉取分集失败', 'error');
+        showToast(res?.error || '拉取分集失败', 'error');
         return;
       }
       const data = res.data;
       // 合并下载状态
-      const epRes = await window.electronAPI.getSeriesEpisodes(item.series_id);
+      const epRes = await window.electronAPI.getSeriesEpisodes(data.series_id);
       if (request !== detailRequest.current) return;
       const statusMap = {};
       if (epRes && epRes.success) {
-        for (const e of epRes.data.episodes) statusMap[e.vid_index] = e;
+        for (const e of epRes.data.episodes) statusMap[e.vid] = e;
       }
       const episodes = data.episodes.map((ep) => ({
         ...ep,
-        status: statusMap[ep.vid_index] ? statusMap[ep.vid_index].status : 'missing',
-        progress: statusMap[ep.vid_index] ? statusMap[ep.vid_index].progress : 0,
-        fileUrl: statusMap[ep.vid_index] ? statusMap[ep.vid_index].fileUrl : null,
+        status: statusMap[ep.vid] ? statusMap[ep.vid].status : 'missing',
+        progress: statusMap[ep.vid] ? statusMap[ep.vid].progress : 0,
+        fileUrl: statusMap[ep.vid] ? statusMap[ep.vid].fileUrl : null,
       }));
       setDetail({ ...data, episodes, completedCount: episodes.filter((e) => e.status === 'completed').length });
       // 默认全选未下载的
@@ -532,10 +532,8 @@ function Browse({ onNavigate, active = true }) {
                       <div className="browse-drawer-count">
                         {mediaSourceLabel(detail.series_id, mediaSources)} · 共 {detail.total} 集 · 已下载 <b>{detail.completedCount}</b> 集
                       </div>
-                      {detail.stale && <div className="browse-drawer-sub" role="status">目录刷新失败，显示上次保存的分集。</div>}
-                      {detail.web_accessible_episodes != null && detail.web_accessible_episodes < detail.total && (
-                        <div className="browse-drawer-sub">默认使用 App 高清源，完整目录均可尝试取源，具体可播情况以 App 接口返回为准。</div>
-                      )}
+                      {detail.stale && <div className="browse-drawer-sub" role="status">当前显示本地保存的分集目录。</div>}
+                      {detail.switchedFrom && <div className="browse-drawer-sub" role="status">{mediaSourceLabel(detail.switchedFrom, mediaSources)}目录暂不可用，已切换到{mediaSourceLabel(detail.series_id, mediaSources)}。</div>}
                       {detail.episodes.some((ep) => ep.locked) && <div className="browse-drawer-sub">标记“锁定”的集数需在来源平台解锁，本应用不提供解锁。</div>}
                       <div className="browse-drawer-sub">选中 {selectedIdx.size} 集待下载</div>
                       <div className="browse-range-row">

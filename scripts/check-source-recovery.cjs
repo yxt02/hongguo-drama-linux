@@ -212,29 +212,6 @@ const checks = [
     const auto = await appFixture({ one: { codec_type: 'bytevc1', width: 640, height: 360, definition: '1080p', main_url: media('low') } }).fetchAppPlayUrl('11', { quality: 'auto' });
     assert.equal(auto.width, 640); assert.equal(auto.height, 360); assert.equal(auto.source, 'app');
   }],
-  ['Web diagnostic keeps null compatibility and safely reports failures without automatic fallback', async () => {
-    for (const [failure, expected] of [
-      [Object.assign(new Error('secret URL'), { response: { status: 404 } }), 'HTTP_404'],
-      [Object.assign(new Error('secret URL'), { code: 'ETIMEDOUT' }), 'TIMEOUT'],
-      [Object.assign(new Error('secret URL'), { code: 'ERR_WEB_MEDIA_ADDRESS' }), 'SECURITY_BLOCKED'],
-      [webPage().replace(media('web'), 'https://127.0.0.1/private'), 'SECURITY_BLOCKED'],
-      ['', 'MISSING_MODEL'],
-    ]) {
-      const f = load('hongguo.js', {
-        axios: { get: async () => { if (typeof failure !== 'string') throw failure; return { data: failure }; } },
-        './app-source': { fetchAppPlayUrl: async () => { throw new Error('unavailable'); } },
-      });
-      let reported;
-      assert.equal(await f.fetchPlayUrlFromWeb('11', '1', error => { reported = error; }), null);
-      assert.ok(reported);
-      const result = await f.fetchPlayUrlSingle('11', '1', { force: true });
-      assert.deepEqual(Array.from(result.sources, item => item.source), ['app']);
-      assert.doesNotMatch(JSON.stringify(result), /secret|127\.0\.0\.1|private/);
-      // Diagnostic web errors still preserve useful categories for an explicit caller.
-      const code = reported.code || (reported.response?.status ? 'HTTP_' + reported.response.status : 'MISSING_MODEL');
-      assert.equal(['SECURITY_BLOCKED', 'ERR_WEB_MEDIA_ADDRESS'].includes(code) ? 'SECURITY_BLOCKED' : code === 'ETIMEDOUT' ? 'TIMEOUT' : code, expected);
-    }
-  }],
   ['Default playback has no Web/legacy lookup delay and requests App highest quality', async () => {
     const calls = [];
     let available = true;
@@ -252,31 +229,8 @@ const checks = [
     available = false; calls.length = 0;
     assert.equal((await f.fetchPlayUrlSingle('11', '1', { force: true })).code, 'SOURCE_UNAVAILABLE');
     assert.deepEqual(calls, [{ quality: 'auto', preferQuality: true }]);
-    assert.equal((await f.fetchEpisodeListFromWeb('1')).series_id, '1');
-    assert.equal(calls.at(-1), 'web', 'catalog metadata remains separate from playback routing');
-  }],
-  ['Web rejects wrong or missing current episode identity even when vid_list contains the request', async () => {
-    for (const data of [
-      { vid: '10', seriesDetail: { series_id: '1', vid_list: ['10', '11'] } },
-      { seriesDetail: { series_id: '1', vid_list: ['11'] } },
-      { vid: '11', seriesDetail: { series_id: '2', vid_list: ['11'] } },
-      { vid: '11' },
-    ]) {
-      const html = `window._ROUTER_DATA=${JSON.stringify({ loaderData: { player: data }, recommendation: { main_url: media('wrong') } })}`;
-      const f = load('hongguo.js', { axios: { get: async () => ({ data: html }) } });
-      assert.equal(await f.fetchPlayUrlFromWeb('11', '1'), null, 'unverified webpage must not be labelled as the requested episode');
-    }
-  }],
-  ['Web accepts only an identity-bound VideoObject and ignores earlier recommended media', async () => {
-    const unrelated = `<script type="application/ld+json">${JSON.stringify({ '@type': 'VideoObject', url: 'https://hongguoduanju.com/player/2/22', contentUrl: media('recommendation') })}</script>`;
-    let html = unrelated + webPage();
-    const f = load('hongguo.js', { axios: { get: async () => ({ data: html }) } });
-    assert.equal((await f.fetchPlayUrlFromWeb('11', '1')).url, media('web'));
-    for (const bad of [webPage('10'), webPage('11', '2'), webPage('11', '1', { vid: undefined }),
-      webPage('11', '1', { publicVideoSeo: { available: true, itemId: '10', seriesId: '1' } }),
-      webPage().replace('/player/1/11', '/player/1/10'), webPage().replace('https://hongguoduanju.com/player/', 'https://other.invalid/player/')]) {
-      html = bad; assert.equal(await f.fetchPlayUrlFromWeb('11', '1'), null);
-    }
+    assert.equal(f.fetchPlayUrlFromWeb, undefined);
+    assert.equal(f.fetchEpisodeListFromWeb, undefined);
   }],
   ['App preserves safe alternates and binds keys and request identity to each candidate', async () => {
     const key1 = '01'.repeat(16), key2 = '02'.repeat(16);

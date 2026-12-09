@@ -310,7 +310,6 @@ async function applyProxyToSession(resolved) {
 /** 统一入口：设置变化或启动时调用 */
 async function applyProxySettings(settings) {
   const resolved = resolveProxyConfig(settings);
-  hongguo.configureNetwork?.({ allowTrustedDns: resolved.mode === 'direct' });
   applyProxyToEnv(resolved);
   await applyProxyToSession(resolved);
   console.log(`[Proxy] mode=${resolved.mode}`);
@@ -485,21 +484,34 @@ function visibleSeries() {
   return seriesRegistry.filter((s) => !s.dismissed);
 }
 
+const refreshingSeriesDirectories = new Set();
+
 async function loadSeriesDirectory(seriesId) {
-  let data;
-  try {
-    data = await hongguo.fetchEpisodeList(seriesId);
-  } catch (error) {
-    if (!/^\d{1,30}$/.test(seriesId)) throw error;
-    const saved = visibleSeries().find(entry => String(entry.series_id) === seriesId && entry.updatedAt > 0);
-    const episodes = saved?.episodes;
-    if (!episodes?.length || saved.total !== episodes.length ||
-        new Set(episodes.map(episode => episode.vid)).size !== episodes.length ||
-        episodes.some((episode, index) => episode.vid_index !== index + 1 || !/^[1-9]\d{0,29}$/.test(episode.vid))) {
-      throw error;
+  const findSaved = () => seriesRegistry.find(entry => String(entry.series_id) === seriesId && entry.updatedAt > 0);
+  const saved = /^\d{1,30}$/.test(seriesId) ? findSaved() : null;
+  const episodes = saved?.episodes;
+  if (episodes?.length && saved.total === episodes.length &&
+      new Set(episodes.map(episode => episode.vid)).size === episodes.length &&
+      episodes.every((episode, index) => episode.vid_index === index + 1 && /^[1-9]\d{0,29}$/.test(episode.vid))) {
+    // Opening a saved series again restores it to the library, just like a successful online lookup.
+    if (saved.dismissed) {
+      saved.dismissed = false;
+      try { saveSeriesRegistry(); }
+      catch (error) { saved.dismissed = true; throw error; }
     }
-    return { ...saved, stale: true };
+    const stale = Date.now() - saved.updatedAt >= 60_000;
+    if (stale && !refreshingSeriesDirectories.has(seriesId)) {
+      refreshingSeriesDirectories.add(seriesId);
+      void hongguo.fetchEpisodeList(seriesId).then(data => {
+        if (findSaved() === saved && !saved.dismissed && data.episodes.length >= episodes.length) upsertSeriesRegistry(data);
+      }).catch(error => {
+        console.warn('[Hongguo] 本地目录未刷新:', error.message);
+      }).finally(() => refreshingSeriesDirectories.delete(seriesId));
+    }
+    return { ...saved, stale };
   }
+
+  const data = await hongguo.fetchEpisodeList(seriesId);
   upsertSeriesRegistry(data);
   return data;
 }
@@ -1139,10 +1151,11 @@ async function invalidateCustomSource(id) {
   try { saveDownloadTasks(); } catch (_) { /* storage-error already reports task persistence independently. */ }
 }
 ipcMain.handle('get-custom-sources', async () => ({success:true,sources:getCurrentSettings().custom_sources || []}));
-ipcMain.handle('get-media-sources', async () => ({success:true,sources:[
+function enabledMediaSources() { return [
   {id:'hongguo',label:'红果'},{id:'xifan',label:'西饭'},{id:'hema',label:'河马'},
   ...(getCurrentSettings().custom_sources || []).filter(source => source.enabled).map(source => ({id:`custom:${source.id}`,label:source.name,custom:true})),
-]}));
+]; }
+ipcMain.handle('get-media-sources', async () => ({ success: true, sources: enabledMediaSources() }));
 ipcMain.handle('save-custom-source', async (_event,draft) => {
   try {
     const source = require('./src/native/custom-source').validateSource(draft);
@@ -1200,13 +1213,24 @@ async function searchSeriesForSource(keyword, options = {}) {
 ipcMain.handle('search-series', (_event, keyword, options) => searchSeriesForSource(keyword, options));
 
 // 搜索选中某部剧后，拉取完整分集并登记档案
-ipcMain.handle('search-resolve', async (event, seriesId) => {
+ipcMain.handle('search-resolve', async (event, seriesId, selection) => {
   try {
     if (!seriesId) return { success: false, error: '缺少 series_id' };
     const data = await loadSeriesDirectory(String(seriesId));
     return { success: true, data };
   } catch (error) {
     console.error('[Search] 拉取分集失败:', error.message);
+    if (selection && !error.locked && !['RATE_LIMITED', 'ACCESS_DENIED', 'SECURITY_BLOCKED'].includes(error.code)) {
+      const { findAlternateDirectory } = require('./src/native/series-source-fallback');
+      const data = await findAlternateDirectory(String(seriesId), selection, {
+        sources: enabledMediaSources().map(source => source.id), search: searchSeriesForSource,
+        load: sid => hongguo.fetchEpisodeList(sid),
+      });
+      if (data) {
+        upsertSeriesRegistry(data);
+        return { success: true, data };
+      }
+    }
     return { success: false, error: error.message };
   }
 });

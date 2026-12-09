@@ -137,12 +137,12 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
     setPickingId(item.series_id);
     setError('');
     try {
-      const res = await window.electronAPI.searchResolve(item.series_id);
+      const res = await window.electronAPI.searchResolve(item.series_id, { series_title: item.series_title, episode_count: item.episode_count, season_index: item.season_index, publisher: item.publisher, studio: item.studio });
       if (request !== requestVersion.current) return;
       if (res && res.success && res.data) {
         onSelectSeries(res.data);
       } else {
-        setError((res && res.error) || '拉取分集失败');
+        setError(res?.error || '拉取分集失败');
       }
     } catch (e) {
       if (request === requestVersion.current) setError('拉取分集异常: ' + e.message);

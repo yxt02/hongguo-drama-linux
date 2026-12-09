@@ -328,7 +328,8 @@ function HongguoDownload({ onNavigate, active = true }) {
                   <span className="badge">共 {seriesData.total} 集</span>
                   <span className="badge badge-secondary">已选 {selectedVids.size} 集</span>
                 </div>
-                {seriesData.stale && <p className="settings-hint" role="status">目录刷新失败，显示上次保存的分集。</p>}
+                {seriesData.stale && <p className="settings-hint" role="status">当前显示本地保存的分集目录。</p>}
+                {seriesData.switchedFrom && <p className="settings-hint" role="status">{mediaSourceLabel(seriesData.switchedFrom, mediaSources)}目录暂不可用，已切换到{mediaSourceLabel(seriesData.series_id, mediaSources)}。</p>}
               </div>
             </div>
 
@@ -368,9 +369,6 @@ function HongguoDownload({ onNavigate, active = true }) {
 
           <p className="settings-hint batch-quality-hint" id="batch-quality-hint">新建下载任务生效；所选清晰度不可用时提示，不自动降级。已有文件不自动删除或覆盖。</p>
 
-          {seriesData.web_accessible_episodes != null && seriesData.web_accessible_episodes < seriesData.total && (
-            <p className="settings-hint">默认使用 App 高清源，完整目录均可尝试取源，具体可播情况以 App 接口返回为准。</p>
-          )}
 
           {seriesData.episodes.some((ep) => ep.locked) && <p className="settings-hint">锁定集需在来源平台解锁，本应用不提供解锁；全选和范围选择会自动跳过。</p>}
 

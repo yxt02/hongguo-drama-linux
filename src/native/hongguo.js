@@ -11,15 +11,10 @@ const API = "https://api5-normal-sinfonlineb.fqnovel.com";
 const UA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
 const VIDEO_REFERER = "https://novelquickapp.com/";
 
-// 官网用于目录、分享和分集身份。播放和下载只使用 App 片源。
+// 官网地址用于识别分享链接。红果分集目录和片源均由 App 接口提供。
 const SITE_ORIGIN = "https://hongguoduanju.com";
 const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 const WEB_REFERER = SITE_ORIGIN + "/";
-let trustedOfficialDnsAllowed = false;
-function configureNetwork({ allowTrustedDns = false } = {}) {
-  trustedOfficialDnsAllowed = allowTrustedDns === true;
-}
-
 const COMMON_QUERY = {
   ...Object.fromEntries([
     ['klink_egdi', process.env.HONGGUO_KLINK_EGDI],
@@ -154,15 +149,6 @@ async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0
 
 const responseCache = new Map();
 const pendingRequests = new Map();
-const failedWebMedia = new Map();
-
-/** A real media GET failed; keep retries off that episode's web CDN briefly. */
-function markWebMediaFailure(playInfo) {
-  if (playInfo?.source !== 'web' || !playInfo.vid) return;
-  failedWebMedia.set(String(playInfo.vid), Date.now() + 5 * 60 * 1000);
-  if (failedWebMedia.size > 128) failedWebMedia.delete(failedWebMedia.keys().next().value);
-}
-
 /** 仅保留短期成功结果；重复点击共享请求，失败后立即允许重试。 */
 async function cachedRequest(key, ttl, load, { force = false, maxStale = 0, canUseStale = () => true } = {}) {
   const cached = responseCache.get(key);
@@ -210,148 +196,6 @@ function normalizeVideoUrl(raw) {
     .replace(/[?&]$/, '');
 }
 
-/** 拉取官网页面 HTML */
-async function fetchSiteHtml(url, timeout = 30000, signal, { trustedOfficialDns = false } = {}) {
-  let guarded = {};
-  if (trustedOfficialDns) {
-    try {
-      if (new URL(url).origin === SITE_ORIGIN) {
-        guarded = { ...webMediaRequestOptions(url, { trustedOfficialDns: true }), adapter: 'http' };
-      }
-    } catch (_) { /* a malformed URL is rejected by axios below */ }
-  }
-  const res = await axios.get(url, {
-    ...guarded,
-    headers: {
-      'User-Agent': WEB_UA,
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'zh-CN,zh;q=0.9',
-      'Referer': WEB_REFERER,
-    },
-    timeout,
-    responseType: 'text',
-    maxRedirects: 5,
-    signal,
-  });
-  return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-}
-
-/**
- * 从官网 player 页内嵌 JSON 取完整分集列表
- * vid_list 按下标即集数顺序（下标 i → 第 i+1 集）
- */
-function parseEpisodeListHtml(html, seriesId) {
-  const router = require('./catalog').readRouterData(html);
-  const data = router.loaderData?.['player_(series_id)/page']
-    ?? router.loaderData?.['player_(series_id)/(vid)/page']
-    ?? router.loaderData?.detail_page;
-  const detail = data?.seriesDetail;
-  // Read identity and episodes from the same current-player object, never recommendations.
-  if (!data || data.isSuccess === false || !/^\d{1,30}$/.test(String(detail?.series_id || '')) ||
-      String(detail.series_id) !== String(seriesId) ||
-      (data.series_id != null && String(data.series_id) !== String(seriesId))) {
-    throw new Error('官网返回的剧集与请求不一致或缺少剧集身份');
-  }
-  if (!Array.isArray(detail.vid_list)) throw new Error('官网页面未找到分集数据（vid_list）');
-  if (detail.vid_list.length && detail.vid_list.every(vid =>
-    typeof vid === 'string' && /^v1_[A-Za-z0-9_-]+$/.test(vid))) {
-    throw Object.assign(new Error('官网仅提供预览，未公开完整分集目录'), { code: 'WEB_PREVIEW_ONLY' });
-  }
-  const vids = detail.vid_list.map(episodeId);
-  if (vids.some(vid => !/^\d{1,30}$/.test(vid)) || new Set(vids).size !== vids.length) {
-    throw new Error('官网分集数据异常');
-  }
-  if (!vids.length) throw new Error('官网分集列表为空');
-
-  const seriesTitle = typeof detail.series_name === 'string' ? detail.series_name : '未命名短剧';
-  const cover = typeof detail.series_cover === 'string' ? detail.series_cover : '';
-  const accessible = detail.accessible_episode_cnt;
-  const webAccessibleEpisodes = accessible != null && /^\d+$/.test(String(accessible))
-    ? Math.min(Number(accessible), vids.length) : null;
-
-  const episodes = vids.map((vid, i) => ({
-    vid,
-    vid_index: i + 1,
-    title: '',
-    series_id: String(seriesId),
-    series_title: seriesTitle,
-    cover,
-    web_available: webAccessibleEpisodes === null ? null : i < webAccessibleEpisodes,
-  }));
-
-  return {
-    series_id: String(seriesId),
-    series_title: seriesTitle,
-    cover: cover || (episodes[0] && episodes[0].cover) || '',
-    total: episodes.length,
-    episode_count: expectedEpisodeCount(detail),
-    web_accessible_episodes: webAccessibleEpisodes,
-    episodes,
-    ...seasonMetadata(detail),
-    source: 'web', // 标记来源，便于排查
-  };
-}
-
-/**
- * 从官网取单集可直接下载的 MP4 直链
- * 官网页里与当前分集绑定的 VideoObject.contentUrl 是明文 MP4，无 CENC 加密，
- * 因此不需要 spade_a / 解密这一步。
- * sid 已知时用 /player/{sid}/{vid}；未知时退回 /player/_/{vid} 再自行解析。
- */
-async function fetchPlayUrlFromWeb(vid, sid, onFailure) {
-  const candidates = [];
-  if (sid) candidates.push(`${SITE_ORIGIN}/player/${encodeURIComponent(sid)}/${encodeURIComponent(vid)}`);
-  candidates.push(`${SITE_ORIGIN}/player/_/${encodeURIComponent(vid)}`);
-
-  let lastErr = null;
-  for (const url of candidates) {
-    try {
-      const html = await fetchSiteHtml(url, 4000);
-      const router = require('./catalog').readRouterData(html);
-      const data = router.loaderData?.['player_(series_id)/(vid)/page'];
-      const actualSid = String(data?.series_id || '');
-      lastErr = { code: !data ? 'MISSING_MODEL' : data.isSuccess === false ? 'BUSINESS_REJECTED'
-        : data.publicVideoSeo?.available === false ? 'NO_PLAYABLE_SOURCE' : 'INVALID_RESPONSE' };
-      if (!data || data.isSuccess === false || String(data.vid) !== String(vid) || !/^\d+$/.test(actualSid) ||
-          (sid && actualSid !== String(sid)) || String(data.seriesDetail?.series_id) !== actualSid ||
-          data.publicVideoSeo?.available !== true || String(data.publicVideoSeo.itemId) !== String(vid) ||
-          String(data.publicVideoSeo.seriesId) !== actualSid) continue;
-      // Protected pages expose a short SEO preview even when metadata claims the full duration.
-      if (data.protectedPlayback === true) { lastErr = { code: 'PREVIEW_ONLY' }; break; }
-      // Bind media to the current player, never a recommended video's URL elsewhere in the page.
-      const matchesPlayer = (value, videoUrl) => {
-        try {
-          const target = new URL(value);
-          return target.origin === SITE_ORIGIN && !target.username && !target.password &&
-            (target.pathname === `/player/${actualSid}/${String(vid)}` ||
-              // The current canonical page omits vid; its official media path must still identify this episode.
-              target.pathname === `/player/${actualSid}` && videoUrl.origin === SITE_ORIGIN &&
-                videoUrl.pathname.startsWith(`/video/public/${String(vid)}/`));
-        } catch (_) { return false; }
-      };
-      for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
-        if (!/\btype\s*=\s*["']application\/ld\+json["']/i.test(script[1])) continue;
-        let video;
-        try { video = JSON.parse(script[2]); } catch (_) { continue; }
-        if (video?.['@type'] !== 'VideoObject') continue;
-        let videoUrl;
-        try { videoUrl = new URL(normalizeVideoUrl(video.contentUrl)); } catch (_) { continue; }
-        if (!matchesPlayer(video.url, videoUrl) || (video['@id'] && !matchesPlayer(video['@id'], videoUrl))) continue;
-        if (!isPublicMediaUrl(videoUrl.href)) { lastErr = { code: 'SECURITY_BLOCKED' }; continue; }
-        return { url: videoUrl.href, spadeA: null, codec: '', source: 'web', vid: String(vid), userAgent: WEB_UA, referer: WEB_REFERER };
-      }
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  if (lastErr) console.warn('[Web] 取播放直链失败:', sourceFailure('web', lastErr).message);
-  onFailure?.(lastErr);
-  return null;
-}
-
-/**
- * 分享链接 -> series_id
- */
 function shareHttpUrl(value, base) {
   // Validate before Axios or URL parsing: network timeouts cannot stop synchronous data: parsing.
   if (typeof value !== 'string' || value.length > 4096 || /[\s\\]/.test(value)) {
@@ -462,64 +306,6 @@ async function fetchEpisodeList(seriesId, options = {}) {
     { force: options.force === true, maxStale: 10 * 60 * 1000 });
 }
 
-function describeWebLoadError(error) {
-  const message = String(error?.message || '');
-  if (error?.code === 'ERR_CANCELED' || /aborted|canceled|timeout|ECONNABORTED|ETIMEDOUT/i.test(message)) {
-    return '加载超时或连接中断';
-  }
-  return message || '加载失败';
-}
-
-async function fetchEpisodeListFromWeb(seriesId, deadline = 0) {
-  // Some /player pages are served from a broken CDN edge (hang then abort), while the
-  // detail route for the same series is healthy. Race both; parse whichever is valid.
-  const id = String(seriesId);
-  const race = async (timeout, trustedOfficialDns) => {
-    const budget = deadline ? Math.min(timeout, deadline - Date.now()) : timeout;
-    if (budget <= 0) throw new Error('加载超时或连接中断');
-    const controller = new AbortController();
-    const attempts = [
-      () => fetchSiteHtml(`${SITE_ORIGIN}/player/${encodeURIComponent(id)}`, budget, controller.signal, { trustedOfficialDns }),
-      () => fetchSiteHtml(`${SITE_ORIGIN}/detail?series_id=${encodeURIComponent(id)}`, budget, controller.signal, { trustedOfficialDns }),
-    ].map(run => run().then(html => parseEpisodeListHtml(html, id)));
-    attempts.forEach(promise => promise.catch(() => {}));
-    try { return await Promise.any(attempts); }
-    catch (aggregate) {
-      throw aggregate.errors?.find(error => error.code === 'WEB_PREVIEW_ONLY') || aggregate.errors?.[0] || aggregate;
-    }
-    finally { controller.abort(); }
-  };
-  // A healthy page normally returns in well under a second. Do not leave the user
-  // staring at a hung CDN edge for eight seconds; retry on fresh connections sooner.
-  let firstValue = null;
-  let firstError = null;
-  const first = race(1500, trustedOfficialDnsAllowed).then(value => {
-    firstValue = value; return value;
-  }, error => {
-    firstError = error; throw error;
-  });
-  const hedge = (async () => {
-    // Give the first attempt a short head start. A hung CDN edge usually reveals
-    // itself within this window; a healthy page has already returned by then.
-    const wait = deadline ? Math.min(600, Math.max(0, deadline - Date.now())) : 600;
-    await new Promise(resolve => setTimeout(resolve, wait));
-    if (firstValue) return firstValue; // the first attempt won; do not add traffic
-    if (deadline && Date.now() >= deadline) throw new Error('加载超时或连接中断');
-    // Keep trusted DNS for speed, but also retry the ordinary resolver so a blocked
-    // DoH endpoint cannot take the whole episode list down.
-    return Promise.any([race(3500, trustedOfficialDnsAllowed),
-      ...(trustedOfficialDnsAllowed ? [race(3500, false)] : [])]);
-  })();
-  try { return await Promise.any([first, hedge]); }
-  catch (aggregate) {
-    const nested = (aggregate.errors || [aggregate]).flatMap(error => error?.errors || [error]);
-    const preview = nested.find(error => error?.code === 'WEB_PREVIEW_ONLY');
-    if (preview) throw preview;
-    const second = nested.find(error => error !== firstError) || nested[0] || aggregate;
-    throw new Error(`${describeWebLoadError(firstError)}；重试失败：${describeWebLoadError(second)}`);
-  }
-}
-
 function episodeId(value) {
   if (typeof value !== 'string' && !Number.isSafeInteger(value)) return '';
   const id = String(value);
@@ -527,7 +313,8 @@ function episodeId(value) {
 }
 
 function expectedEpisodeCount(detail) {
-  return Math.max(0, ...[detail.episode_cnt, detail.episode_total_cnt, detail.series_episode_info?.episode_cnt]
+  return Math.max(0, ...[detail.episode_cnt, detail.episode_total_cnt,
+    detail.series_episode_info?.episode_cnt, detail.series_episode_info?.episode_total_cnt]
     .map(Number).filter(count => Number.isSafeInteger(count) && count > 0));
 }
 
@@ -577,15 +364,6 @@ async function fetchEpisodeListFresh(seriesId, { deadline = Date.now() + 24000 }
     return parseAppEpisodeDirectory(vd, sid, 'app');
   } catch (error) {
     reasons.push(`App 详情（${error.code ? sourceFailure('app', error).message : error.message}）`);
-  }
-  try {
-    const web = await fetchEpisodeListFromWeb(sid, limit);
-    if (web.episode_count ? web.total < web.episode_count : web.total <= 3) {
-      throw new Error('分集目录不完整');
-    }
-    return web;
-  } catch (error) {
-    reasons.push(`官网目录（${error.message}）`);
   }
   try {
     const response = await apiCall('/novel/player/multi_video_detail/preload/v1', {
@@ -1180,13 +958,10 @@ function decryptMp4File(srcPath, dstPath, key) {
 }
 
 module.exports = {
-  configureNetwork,
   resolveSeriesId,
   fetchEpisodeList,
-  fetchEpisodeListFromWeb,
   fetchPlayUrlSingle,
   markAppMediaFailure,
-  fetchPlayUrlFromWeb,
   deriveKey,
   decryptMp4File,
   decryptMp4Buffer,
@@ -1194,5 +969,4 @@ module.exports = {
   UA,
   WEB_UA,
   WEB_REFERER,
-  markWebMediaFailure,
 };
