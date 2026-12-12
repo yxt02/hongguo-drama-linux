@@ -8,7 +8,7 @@ import './RandomDrama.css';
 
 export function DramaPoster({ item, className = '' }) {
   return <div className={`drama-poster ${className}`}>
-    <CoverImage cover={item?.cover} alt={item?.series_title || ''}
+    <CoverImage cover={item?.cover} alternate={item?.alternateCover} alt={item?.series_title || ''}
       fallback={<div className="drama-poster-fallback"><Film size={36} /><span>暂无海报</span></div>} />
   </div>;
 }

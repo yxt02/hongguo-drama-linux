@@ -18,6 +18,12 @@ function cleanTitle(value) {
     .replace(/\s+/g, ' ').trim();
 }
 
+function appPosters(video) {
+  const first = appCover(video.cover);
+  const second = appCover(video.series_cover);
+  return { cover: first || second, ...(first && second && first !== second ? { alternateCover: second } : {}) };
+}
+
 function appCover(value) {
   return coverCandidates(value)[0] || '';
 }
@@ -57,7 +63,7 @@ function parseSearchPayload(payload, { page = 1 } = {}) {
     results.push({
       series_id: seriesId,
       series_title: title,
-      cover: appCover(video.cover || video.series_cover),
+      ...appPosters(video),
       episode_count: Number(video?.episode_cnt ?? video?.episode_count ?? 0) || 0,
       description: cleanTitle(video?.series_intro || video?.video_desc || cell?.series_intro || ''),
       ...seasonMetadata(video),
@@ -100,4 +106,4 @@ async function searchApp(keyword, { page = 1, cursor = null, deadline = 0, reque
   return parseSearchPayload(payload, { page: pg });
 }
 
-module.exports = { searchApp, parseSearchPayload, cleanTitle, appCover, DEFAULT_TIMEOUT_MS };
+module.exports = { searchApp, parseSearchPayload, cleanTitle, appCover, appPosters, DEFAULT_TIMEOUT_MS };

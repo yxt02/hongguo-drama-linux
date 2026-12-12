@@ -1,5 +1,5 @@
 const { signedMetadataRequest, parseSearchInteger, requestJson } = require('./app-source');
-const { cleanTitle, appCover } = require('./hongguo-app-search');
+const { cleanTitle, appCover, appPosters } = require('./hongguo-app-search');
 
 const SITE = 'https://hongguoduanju.com';
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
@@ -28,7 +28,7 @@ function cards(rows, contentTypes) {
     if (!/^\d{1,30}$/.test(id) || !title || seen.has(id) || !contentTypes.includes(Number(video.content_type))) return [];
     seen.add(id);
     const tags = Array.isArray(video.sub_title_list) ? video.sub_title_list.map(item => cleanTitle(item?.content)).filter(Boolean).slice(0, 4) : [];
-    return [{ series_id: id, series_title: title, cover: catalogCover(video.cover || video.series_cover), episode_count: parseSearchInteger(video.episode_cnt) || 0,
+    return [{ series_id: id, series_title: title, ...appPosters(video), episode_count: parseSearchInteger(video.episode_cnt) || 0,
       description: cleanTitle(video.video_desc || video.series_intro), tags, completion_status: 'unknown',
       source: 'hongguo', url: `${SITE}/detail?series_id=${id}` }];
   });

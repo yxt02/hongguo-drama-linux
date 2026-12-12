@@ -60,3 +60,20 @@
 .batch-quality-control { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
 .batch-quality-control .input-field { width: auto; max-width: 100%; min-height: 36px; }
 .batch-quality-hint { margin: 0 0 16px; }
+.hongguo-container .hongguo-hero { margin-bottom: 18px; }
+.hongguo-container .mode-tabs { flex-wrap: wrap; margin-bottom: 18px; }
+.search-panel .input-group .source-control { margin: 0; }
+.search-panel .search-card { padding: 10px; background: var(--bg-card); border: 1px solid var(--border); }
+.search-panel .search-card:hover, .search-panel .search-card.picking { background: var(--accent-soft); border-color: var(--accent-border); }
+.search-panel .search-card-sub { gap: 10px; flex-wrap: wrap; }
+.search-card-sub .badge { color: var(--accent-text); font-weight: 600; }
+.episode-section .play-index { flex: none; width: 114px; }
+.download-selection { margin-bottom: 12px; }
+.download-selection h3 { margin-right: auto; font-size: 16px; }
+@media (max-width: 700px) {
+  .hongguo-container .hongguo-card { padding: 14px; }
+  .hongguo-container .mode-tab { font-size: 12px; padding: 7px; }
+  .search-panel .input-group .source-control { flex-basis: 100%; }
+  .hongguo-container .search-panel .input-group > input { flex: 1; }
+  .search-panel .input-group .btn { padding-inline: 13px; }
+}

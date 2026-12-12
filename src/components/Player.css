@@ -678,3 +678,33 @@
 .player-download-quality { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
 .player-download-quality .input-field { width: auto; max-width: 100%; min-height: 31px; padding: 5px 8px; font-size: 12px; }
 .player-download-quality-hint { flex-basis: 100%; margin: 2px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
+
+.player-episode-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.player-episode-heading h3 { font-size: 16px; }
+.player-episode-heading h3 span { color: var(--text-secondary); font-size: 12px; font-weight: 400; margin-left: 4px; }
+.player-episode-heading .episode-jump { flex: none; width: 106px; height: 32px; font-size: 12px; padding: 3px 8px; }
+.player-tips summary { cursor: pointer; font-size: 12px; }
+.player-episodes .ep-current { background: var(--primary); color: white; border-color: var(--primary); font-weight: 700; }
+.player-episodes .ep-current .ep-badge { color: white; }
+.layout-portrait .player-episode-heading h3 span { display: none; }
+.layout-landscape .player-header { margin-bottom: 14px; }
+.layout-landscape .player-header-right { gap: 8px; justify-content: flex-start; width: auto; }
+.layout-landscape .player-stat { flex-basis: auto; text-align: left; margin: 0; font-size: 12px; }
+.layout-landscape .player-download-quality-hint { display: none; }
+.layout-landscape .player-download-quality .input-field { height: 32px; }
+@media (min-width: 1120px) {
+  .layout-landscape .player-title { display: none; }
+  .layout-landscape .player-header-right { width: 100%; }
+  .layout-landscape .player-header-right .player-stat:first-of-type { margin-right: auto; }
+  .layout-landscape .player-viewing-layout { display: grid; grid-template-columns: minmax(0,1fr) clamp(268px, 22vw, 330px); gap: 18px; }
+  .layout-landscape .player-viewing-layout .player-stage:not(:fullscreen) { height: clamp(395px, 62vh, 770px); max-height: none; aspect-ratio: auto; margin-bottom: 0; }
+  .layout-landscape .player-episode-panel { display: flex; flex-direction: column; height: clamp(395px, 62vh, 770px); padding: 14px;
+    border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border); overflow-y: auto; }
+  .layout-landscape .player-now { gap: 5px; margin-bottom: 9px; padding: 0; }
+  .layout-landscape .player-now-title { display: none; }
+  .layout-landscape .player-episodes { flex: 1 0 160px; max-height: none; grid-template-columns: repeat(5, minmax(0,1fr)); align-content: start; padding: 5px; }
+  .layout-landscape .player-episodes .ep-chip { height: 38px; }
+  .layout-landscape .player-tips { margin: 8px 0 0; }
+}
+.layout-landscape .portrait-management-toggle { display: none; }
+.layout-landscape .season-strip { flex: 1; min-width: 0; }

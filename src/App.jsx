@@ -1,6 +1,6 @@
 import appIcon from '../build/icon.png';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
-import { Film, Download, Settings, Play, Home, Search, Clock } from './components/icons';
+import { Flame, Bookmark, ChevronRight, Download, Settings, Play, Home, Search, Clock } from './components/icons';
 import HongguoDownload from './components/HongguoDownload';
 import DownloadManager from './components/DownloadManager';
 import SettingsPage from './components/Settings';
@@ -17,11 +17,11 @@ import ReleaseCalendar from './components/ReleaseCalendar';
 
 const MENU = [
   { id: 'browse', label: '发现短剧', icon: Home },
-  { id: 'feed', label: '热播推荐', icon: Film },
+  { id: 'feed', label: '热播推荐', icon: Flame },
   { id: 'download', label: '搜索与下载', icon: Search },
   { id: 'player', label: '我的剧库', icon: Play },
   { id: 'history', label: '观看记录', icon: Clock },
-  { id: 'calendar', label: '收藏与上新', icon: Clock },
+  { id: 'calendar', label: '收藏与上新', icon: Bookmark },
   { id: 'manager', label: '下载管理', icon: Download },
   { id: 'settings', label: '设置', icon: Settings },
 ];
@@ -37,7 +37,9 @@ export default function App() {
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
   const layoutLock = useRef(false);
-  const [page, setPage] = useState('browse');
+  const [pages, setPages] = useState(['browse']);
+  const page = pages[pages.length - 1];
+  const [searchFocus, setSearchFocus] = useState(0);
   const [visited, setVisited] = useState(['browse']);
   const [storageError, setStorageError] = useState('');
   const [appInfo, setAppInfo] = useState(null); // { version, brand, appName }
@@ -60,23 +62,38 @@ export default function App() {
     setStorageError(data?.error || '数据保存失败，请检查磁盘空间和目录权限后重试。');
   }), []);
 
-  // 主进程发来的导航指令（例如浏览页点「立即播放」）
-  useEffect(() => {
-    if (!window.electronAPI.onNavigate) return undefined;
-    return window.electronAPI.onNavigate((data) => {
-      if (!data || !data.page) return;
-      if (data.payload) setPlayerTarget({ ...data.payload, ts: Date.now() });
-      setVisited((pages) => pages.includes(data.page) ? pages : [...pages, data.page]);
-      if (data.page === 'player' || data.page === 'feed') setPlayerMounted(data.page === 'player');
-      setPage(data.page);
+  const navigate = useCallback((nextPage, back = false) => {
+    if (!MENU.some(item => item.id === nextPage)) return;
+    if (nextPage === 'player' || nextPage === 'feed') setPlayerMounted(nextPage === 'player');
+    setVisited(current => current.includes(nextPage) ? current : [...current, nextPage]);
+    setPages(current => {
+      if (back) return current.length > 1 ? current.slice(0, -1) : current;
+      return current[current.length - 1] === nextPage ? current : [...current.slice(-19), nextPage];
     });
   }, []);
 
-  const navigate = (nextPage) => {
-    if (nextPage === 'player' || nextPage === 'feed') setPlayerMounted(nextPage === 'player');
-    setVisited((pages) => pages.includes(nextPage) ? pages : [...pages, nextPage]);
-    setPage(nextPage);
-  };
+  useEffect(() => window.electronAPI.onNavigate?.(data => {
+    if (!data?.page) return;
+    if (data.payload) setPlayerTarget({ ...data.payload, ts: Date.now() });
+    navigate(data.page);
+  }), [navigate]);
+
+  const openSearch = useCallback(() => {
+    navigate('download');
+    setSearchFocus(n => n + 1);
+  }, [navigate]);
+
+  useEffect(() => {
+    const shortcut = event => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey ||
+          !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' ||
+          stealthMode || document.fullscreenElement || document.querySelector('main:not([hidden]) [aria-modal="true"]')) return;
+      event.preventDefault();
+      openSearch();
+    };
+    window.addEventListener?.('keydown', shortcut);
+    return () => window.removeEventListener?.('keydown', shortcut);
+  }, [openSearch, stealthMode]);
 
   const renderPage = (id) => {
     switch (id) {
@@ -103,7 +120,7 @@ export default function App() {
         return <SettingsPage active={page === id} preview={appInfo?.preview} />;
       case 'download':
       default:
-        return <HongguoDownload active={page === id} onNavigate={navigate} />;
+        return <HongguoDownload searchFocus={searchFocus} active={page === id} onNavigate={navigate} />;
     }
   };
 
@@ -134,17 +151,20 @@ export default function App() {
         <div className="sidebar-window-drag" aria-hidden="true" />
         <div className="sidebar-brand">
           <div className="logo"><img src={appIcon} alt="" draggable="false" /></div>
-          <div><div className="brand-text">{appInfo?.appName || '红果短剧'}</div><div className="brand-sub">{appInfo?.preview ? '独立体验 · 本机保存' : '每一集，都值得期待'}</div></div>
+          <div><div className="brand-text">{appInfo?.appName || '红果短剧'}</div>{appInfo?.preview && <div className="brand-sub">独立体验 · 本机保存</div>}</div>
         </div>
         <nav className="sidebar-menu">
-          <div className="sidebar-group-label">内容</div>
+          <div className="sidebar-group-label">探索</div>
           {MENU.filter((item) => item.id !== 'settings').map((item) => {
             const Icon = item.icon;
             return (
-              <button key={item.id} className={`sidebar-item ${page === item.id ? 'active' : ''}`}
+              <React.Fragment key={item.id}>
+                {item.id === 'player' && <div className="sidebar-group-label">我的</div>}
+                <button key={item.id} className={`sidebar-item ${page === item.id ? 'active' : ''}`}
                 aria-current={page === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
                 <Icon size={19} /><span>{item.label}</span>
-              </button>
+                </button>
+              </React.Fragment>
             );
           })}
         </nav>
@@ -158,10 +178,17 @@ export default function App() {
       </aside>
       <div className="main-wrapper">
         <header className="window-toolbar">
-          <span className="toolbar-location">{currentPage?.label}</span>
+          <div className="toolbar-location">
+            {pages.length > 1 && <button className="icon-btn toolbar-back" aria-label="返回上一页"
+              title={`返回${MENU.find(item => item.id === pages[pages.length - 2])?.label}`}
+              onClick={() => navigate(pages[pages.length - 2], true)}><ChevronRight size={18} /></button>}
+            {currentPage?.label}
+          </div>
           {page === 'player' && layout === 'portrait' && <PageMenu items={MENU} page={page} onNavigate={navigate} />}
           <div className="toolbar-actions">
-            <span className="toolbar-caption">{appInfo?.preview ? '功能预览' : '红果短剧'}</span>
+            {layout !== 'portrait' && <button className="toolbar-search" onClick={openSearch} aria-label="搜索剧名">
+              <Search size={15} /><span>搜索剧名</span><kbd>{isMac ? '⌘ K' : 'Ctrl K'}</kbd>
+            </button>}
             {page === 'player' && <button className="btn btn-outline btn-sm" onClick={() => { setEpisodesOpen(false); toggleStealth(true); }} title="鼠标移开时暂停隐藏，移回继续；Esc 退出">隐身小窗</button>}
             {page === 'player' && layout === 'portrait' && <button className="btn btn-outline btn-sm portrait-episodes-toggle" aria-expanded={episodesOpen}
               aria-controls="player-episode-panel" onClick={() => setEpisodesOpen(open => !open)}>{episodesOpen ? '收起选集' : '选集'}</button>}

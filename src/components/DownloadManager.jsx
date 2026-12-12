@@ -1,3 +1,4 @@
+import CoverImage from './CoverImage';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import useDialogKeyboard from './useDialogKeyboard';
 import './DownloadManager.css';
@@ -361,6 +362,7 @@ function DownloadManager({ onNavigate, active = true }) {
   };
 
   // Progress updates change row values, not the established series/episode order.
+  const seriesPosters = useMemo(() => new Map(seriesList.map(series => [String(series.series_id), series.cover])), [seriesList]);
   const sortedIds = useMemo(() => sortTasks(tasks).map(task => task.id), [orderVersion]);
   const taskById = useMemo(() => new Map(tasks.map(task => [task.id, task])), [tasks]);
   taskIndex.current = taskById;
@@ -637,11 +639,9 @@ function DownloadManager({ onNavigate, active = true }) {
               <div key={task.id} className={`dm-task ${isSel ? 'selected' : ''}`} onClick={() => toggleSelect(task.id)}>
                 <input className="dm-task-select" type="checkbox" aria-label={`选择 ${task.title || task.filename}`} checked={isSel} onClick={(e) => e.stopPropagation()} onChange={() => toggleSelect(task.id)} />
                 <div className="dm-task-cover">
-                  {task.videoInfo && task.videoInfo.cover ? (
-                    <img src={task.videoInfo.cover} alt="" />
-                  ) : (
-                    <div className="cover-placeholder"><Film size={18} /></div>
-                  )}
+                  <CoverImage cover={task.videoInfo?.cover} alternate={seriesPosters.get(String(task.hongguoInfo?.series_id))}
+                    alt="" loading="lazy"
+                    fallback={<div className="cover-placeholder"><Film size={18} /></div>} />
                 </div>
                 <div className="dm-task-body">
                   <div className="dm-task-title">{task.title || task.filename}</div>

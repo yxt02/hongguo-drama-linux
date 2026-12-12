@@ -8,9 +8,9 @@ import { mediaSourceLabel } from './mediaSourcesModel.mjs';
 import { isSubmitKey, parseEpisodeRange } from './episodeRange';
 
 
-function HongguoDownload({ onNavigate, active = true }) {
+function HongguoDownload({ onNavigate, active = true, searchFocus = 0 }) {
   const { sources: mediaSources, revision: sourceRevision } = useMediaSources();
-  const [tab, setTab] = useState('search'); // 'search' | 'input'
+  const [tab, setTab] = useState('search'); // 'search' | 'input' | 'detail'
   const [inputUrl, setInputUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -25,15 +25,22 @@ function HongguoDownload({ onNavigate, active = true }) {
   const [qualityLoading, setQualityLoading] = useState(true);
   const [openingPlayer, setOpeningPlayer] = useState(false);
   const playPending = useRef(false);
-  const firstPlayable = seriesData?.episodes.find((ep) => !ep.locked);
+  const [playIndex, setPlayIndex] = useState(null);
+  const playbackEpisode = seriesData?.episodes.find(ep => !ep.locked && (playIndex == null || ep.vid_index === playIndex));
   const resolveRequest = useRef(0);
   const pendingResolve = useRef(null);
   const searchVersion = resolveRequest.current;
+  const lastRevision = useRef(sourceRevision);
 
   useEffect(() => () => { resolveRequest.current++; }, []);
   useEffect(() => {
+    if (lastRevision.current === sourceRevision) return;
+    lastRevision.current = sourceRevision;
     resolveRequest.current++; pendingResolve.current = null; setLoading(false);
-    setSeriesData(current => current?.series_id?.startsWith('custom:') ? null : current);
+    if (seriesData?.series_id?.startsWith('custom:')) {
+      setSeriesData(null);
+      setTab(current => current === 'detail' ? 'search' : current);
+    }
   }, [sourceRevision]);
 
   useEffect(() => {
@@ -54,7 +61,13 @@ function HongguoDownload({ onNavigate, active = true }) {
     pendingResolve.current = null;
     setLoading(false);
     setTab(next);
+    setSuccessMsg('');
+    setErrorMsg('');
   };
+
+  useEffect(() => {
+    if (searchFocus) switchTab('search');
+  }, [searchFocus]);
 
   // 搜索选中一部剧后：复用既有的选集下载界面
   const handleSeriesFromSearch = (data) => {
@@ -63,10 +76,11 @@ function HongguoDownload({ onNavigate, active = true }) {
     setLoading(false);
     setRangeInput('');
     setErrorMsg('');
-    setTab('input');
+    setTab('detail');
+    setPlayIndex(null);
     setSeriesData(data);
     setSelectedVids(new Set(data.episodes.filter((ep) => !ep.locked).map((ep) => ep.vid)));
-    setSuccessMsg(`已选中《${data.series_title}》共 ${data.total} 集，可直接播放或提交下载`);
+    setSuccessMsg('');
     document.querySelector('.main-content:not([hidden])')?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -92,10 +106,10 @@ function HongguoDownload({ onNavigate, active = true }) {
       if (request !== resolveRequest.current) return;
       if (res?.success && res.data) {
         setSeriesData(res.data);
-        // 默认全选，网页未提供的集数自动尝试 App 片源。
+        setPlayIndex(null);
+        setTab('detail');
         const allVids = new Set(res.data.episodes.filter((ep) => !ep.locked).map((ep) => ep.vid));
         setSelectedVids(allVids);
-        setSuccessMsg(`解析成功！找到《${res.data.series_title}》共 ${res.data.total} 集`);
       } else {
         setErrorMsg(res?.error || '解析失败，请检查链接或网络');
       }
@@ -169,13 +183,13 @@ function HongguoDownload({ onNavigate, active = true }) {
   };
 
   const handlePlay = async () => {
-    if (!seriesData || !firstPlayable || playPending.current) return;
+    if (!seriesData || !playbackEpisode || playPending.current) return;
     const request = resolveRequest.current;
     playPending.current = true;
     setOpeningPlayer(true);
     setErrorMsg('');
     try {
-      const res = await window.electronAPI.playSeries({ seriesId: seriesData.series_id, vidIndex: firstPlayable.vid_index });
+      const res = await window.electronAPI.playSeries({ seriesId: seriesData.series_id, vidIndex: playbackEpisode.vid_index });
       if (!res?.success && request === resolveRequest.current) setErrorMsg(res?.error || '打开播放器失败，请重试');
     } catch (error) {
       if (request === resolveRequest.current) setErrorMsg('打开播放器失败: ' + error.message);
@@ -222,8 +236,7 @@ function HongguoDownload({ onNavigate, active = true }) {
           <Film size={32} />
         </div>
         <div className="hero-text">
-          <h2>找到下一部好剧</h2>
-          <p>搜一个剧名，或粘贴分享链接。选择喜欢的集数，保存到本地慢慢看。</p>
+          <h2>搜索与下载</h2>
         </div>
       </div>
 
@@ -231,22 +244,26 @@ function HongguoDownload({ onNavigate, active = true }) {
       <div className="mode-tabs">
         <button
           className={`mode-tab ${tab === 'search' ? 'active' : ''}`}
-          onClick={() => switchTab('search')}
+          aria-pressed={tab === 'search'} onClick={() => switchTab('search')}
         >
           <Search size={16} />
           <span>搜索剧集</span>
         </button>
         <button
           className={`mode-tab ${tab === 'input' ? 'active' : ''}`}
-          onClick={() => switchTab('input')}
+          aria-pressed={tab === 'input'} onClick={() => switchTab('input')}
         >
           <Link2 size={16} />
           <span>粘贴链接 / ID</span>
         </button>
+        {seriesData && <button className={`mode-tab ${tab === 'detail' ? 'active' : ''}`}
+          aria-pressed={tab === 'detail'} onClick={() => switchTab('detail')}>
+          <Film size={16} />剧集详情
+        </button>}
       </div>
 
       <div hidden={tab !== 'search'}>
-        <SearchPanel
+        <SearchPanel searchFocus={searchFocus}
           active={active && tab === 'search'}
           onSelectSeries={handleSeriesFromSearch}
           onSwitchToInput={() => switchTab('input')}
@@ -301,7 +318,7 @@ function HongguoDownload({ onNavigate, active = true }) {
       )}
 
       {/* 搜索模式下的提示信息（解析卡片被替换了，这里单独显示） */}
-      {tab === 'search' && (errorMsg || successMsg) && (
+      {tab === 'detail' && (errorMsg || successMsg) && (
         <div className="hongguo-card" style={{ marginTop: 0 }}>
           {errorMsg && <div className="alert alert-error" role="alert">{errorMsg}</div>}
           {successMsg && <div className="alert alert-success" role="status">{successMsg}</div>}
@@ -309,18 +326,13 @@ function HongguoDownload({ onNavigate, active = true }) {
       )}
 
       {/* 剧集列表与选择控制 */}
-      {seriesData && (
+      {seriesData && tab === 'detail' && (
         <div className="hongguo-card episode-section">
           {/* 短剧元信息 */}
           <div className="series-header">
             <div className="series-info">
-              {seriesData.cover ? (
-                <CoverImage cover={seriesData.cover} alt={seriesData.series_title} className="series-cover" />
-              ) : (
-                <div className="series-cover-placeholder">
-                  <Film size={28} />
-                </div>
-              )}
+              <CoverImage cover={seriesData.cover} alternate={seriesData.alternate || seriesData.episodes[0]?.cover} alt="" className="series-cover"
+                fallback={<div className="series-cover-placeholder"><Film size={28} /></div>} />
               <div className="series-meta">
                 <h3 className="series-title">《{seriesData.series_title}》</h3>
                 <div className="series-tags">
@@ -334,12 +346,22 @@ function HongguoDownload({ onNavigate, active = true }) {
             </div>
 
             <div className="batch-action-bar">
-              <button className="btn btn-outline" onClick={handlePlay}
-                disabled={openingPlayer || !firstPlayable}
-                title={firstPlayable ? '在我的剧库播放，未下载的分集会在线播放' : '当前剧集没有可播放的分集'}>
+              <select className="input-field play-index" aria-label="选择播放起始集" disabled={!playbackEpisode}
+                value={playbackEpisode?.vid_index ?? ''} onChange={event => setPlayIndex(Number(event.target.value))}>
+                {seriesData.episodes.map(ep => <option key={ep.vid} value={ep.vid_index} disabled={ep.locked}>
+                  第 {ep.vid_index} 集{ep.locked ? '（锁定）' : ''}
+                </option>)}
+              </select>
+              <button className="btn btn-primary" onClick={handlePlay}
+                disabled={openingPlayer || !playbackEpisode}
+                title={playbackEpisode ? '在我的剧库播放，未下载的分集会在线播放' : '当前剧集没有可播放的分集'}>
                 {openingPlayer ? <RefreshCw size={16} className="spin" /> : <Play size={16} />}
                 <span>{openingPlayer ? '正在打开…' : '立即播放'}</span>
               </button>
+            </div>
+          </div>
+          <div className="batch-action-bar download-selection">
+              <h3>选择下载集数</h3>
               <label className="batch-quality-control">
                 <span>下载清晰度</span>
                 <select className="input-field" value={downloadQuality}
@@ -351,7 +373,7 @@ function HongguoDownload({ onNavigate, active = true }) {
                 </select>
               </label>
               <button
-                className="btn btn-primary"
+                className="btn btn-outline"
                 onClick={handleBatchDownload}
                 disabled={qualityLoading || submitting || selectedVids.size === 0}
               >
@@ -364,10 +386,8 @@ function HongguoDownload({ onNavigate, active = true }) {
                   <span>查看下载管理</span>
                 </button>
               )}
-            </div>
           </div>
-
-          <p className="settings-hint batch-quality-hint" id="batch-quality-hint">新建下载任务生效；所选清晰度不可用时提示，不自动降级。已有文件不自动删除或覆盖。</p>
+          <p className="settings-hint batch-quality-hint" id="batch-quality-hint">仅影响新建任务。所选画质不可用时会提示，已有文件会保留。</p>
 
 
           {seriesData.episodes.some((ep) => ep.locked) && <p className="settings-hint">锁定集需在来源平台解锁，本应用不提供解锁；全选和范围选择会自动跳过。</p>}

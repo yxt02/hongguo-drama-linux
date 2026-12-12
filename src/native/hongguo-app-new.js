@@ -1,8 +1,7 @@
 // App「近期上新」目录补搜：官网搜索索引与 App 不同步时，用 App 分类接口
 // （线上时间倒序）补齐当天刚上线、官网搜索还查不到的短剧。
 const { signedMetadataRequest, parseSearchInteger, requestJson } = require('./app-source');
-const { cleanTitle } = require('./hongguo-app-search');
-const { catalogCover } = require('./hongguo-app-catalog');
+const { cleanTitle, appPosters } = require('./hongguo-app-search');
 
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
 const REQUEST_TIMEOUT_MS = 8000;
@@ -49,7 +48,7 @@ function newReleaseFromRow(row) {
   return {
     series_id: id,
     series_title: title,
-    cover: catalogCover(row.cover),
+    ...appPosters(row),
     episode_count: parseSearchInteger(row.episode_cnt) || 0,
     description: cleanTitle(row.video_desc || row.series_intro),
     tags: labels.filter(label => label !== '新剧' && label !== '今日上新').slice(0, 4),

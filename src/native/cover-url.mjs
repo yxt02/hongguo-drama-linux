@@ -14,3 +14,17 @@ export function coverCandidates(value) {
     return [...new Set([...original, ...variants])];
   } catch (_) { return []; }
 }
+
+// Keep the saved/catalog URL stable. Only request the smaller public thumbnail
+// once the original and both 640px hosts have failed.
+export function posterSources(cover, alternate) {
+  const sources = new Set();
+  for (const value of [cover, alternate]) {
+    const urls = coverCandidates(value);
+    urls.forEach(url => sources.add(url));
+    const thumbnail = urls.find(url => url.startsWith('https://p3-novel.byteimg.com/novel-pic/')
+      && url.endsWith('~tplv-shrink:640:0.image'));
+    if (thumbnail) sources.add(thumbnail.replace(':640:0.image', ':320:0.image'));
+  }
+  return [...sources];
+}

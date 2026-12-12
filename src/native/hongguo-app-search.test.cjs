@@ -159,3 +159,24 @@ test('the final supported page does not advertise another page', async () => {
   assert.equal(result.hasMore, false);
   assert.equal(result.nextPage, null);
 });
+
+test('unusable primary image never masks a valid series poster', () => {
+  const alternate = 'https://img.example/series.jpg';
+  for (const primary of ['bad-url', 'https://example.org/img.heic', 'https://img.example/active.jpg']) {
+    const video = { series_id: '456', title: '剧名', cover: primary, series_cover: alternate };
+    const data = [{ video_data: [video] }];
+    const [item] = parseSearchPayload({ ...payload, search_tabs: [{ ...payload.search_tabs[0], data }] }).results;
+    assert.equal(item.cover, primary.endsWith('jpg') ? primary : alternate);
+    assert.equal(item.alternateCover || item.cover, alternate);
+  }
+});
+
+test('poster retries deduplicate hosts and never leak original parameters to thumbnails', () => {
+  const { posterSources } = require('./cover-url.mjs');
+  const original = 'https://p3-reading-sign.fqnovelpic.com/novel-pic/example~original.heic?x-signature=old';
+  const sources = posterSources(original, original);
+  assert.equal(sources.length, 3);
+  assert.equal(sources.at(-1), 'https://p3-novel.byteimg.com/novel-pic/example~tplv-shrink:320:0.image');
+  assert.ok(sources.every(url => !url.includes('?')));
+  assert.deepEqual(posterSources('javascript:void(0)', 'file:///tmp/image'), []);
+});

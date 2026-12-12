@@ -430,7 +430,20 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, activeSeriesId, waitingFor, loadDetail, currentPosition, isCurrentFallback, usableLocal, resumeLocal]);
 
+  const episodeGrid = useRef(null);
   const episodes = detail ? detail.episodes : [];
+  useEffect(() => {
+    if (!active || (portrait && !episodesOpen)) return;
+    const grid = episodeGrid.current;
+    const currentButton = grid?.querySelector('.ep-current');
+    if (!currentButton) return;
+    // Keep the video in place. Scroll only the episode list (portrait uses its panel).
+    const scroller = portrait ? grid.parentElement : grid;
+    const panel = scroller.getBoundingClientRect(), chip = currentButton.getBoundingClientRect();
+    if (chip.bottom > panel.bottom || chip.top < panel.top) {
+      scroller.scrollTop += chip.top - panel.top - (panel.height - chip.height) / 2;
+    }
+  }, [active, portrait, episodesOpen, activeSeriesId, currentIndex, episodes.length]);
   const current = useMemo(
     () => episodes.find((e) => e.vid_index === currentIndex) || null,
     [episodes, currentIndex]
@@ -526,7 +539,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
           });
         } else {
           setCompatProgress(null);
-          if (autoCompat && !res?.cancelled && res?.errorCode !== 'SOURCE_UNAVAILABLE' && reconnectOnce()) return;
+          if (autoCompat && !res?.cancelled && res?.errorCode !== 'SOURCE_UNAVAILABLE' && reconnectOnce(ep)) return;
           const message = (res && res.error) || '转码失败';
           if (!res?.cancelled && onlineSourceRef.current === `${activeSeriesId}:${vidIndex}`) {
             await recoverOnlineFailure(ep, message, res?.errorCode);
@@ -540,7 +553,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
         if (compatRequestRef.current !== request || request.version !== mediaVersion.current) return;
         compatRequestRef.current = null;
         setCompatProgress(null);
-        if (autoCompat && reconnectOnce()) return;
+        if (autoCompat && reconnectOnce(ep)) return;
         if (onlineSourceRef.current === `${activeSeriesId}:${vidIndex}`) {
           await recoverOnlineFailure(ep, '转码异常: ' + e.message);
           return;
@@ -737,13 +750,17 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
     } catch (_) { showToast('清晰度已切换，但设置保存失败'); }
   };
 
-  function reconnectOnce() {
-    const key = `${activeSeriesId}:${currentIndex}`;
-    if (!current?.vid || current.locked || reconnectAttemptRef.current === key) return false;
+  // A conversion can start in the render before setCurrentIndex takes effect.
+  // Retry the episode tied to that request, even when the prior render selected another.
+  function reconnectOnce(episode = current) {
+    if (!episode?.vid || episode.locked) return false;
+    const index = episode.vid_index;
+    const key = `${activeSeriesId}:${index}`;
+    if (reconnectAttemptRef.current === key) return false;
     reconnectAttemptRef.current = key;
-    if (onlineSourceRef.current !== key && current.status === 'completed') rejectedLocalRef.current = localMediaKey(String(activeSeriesId), current);
+    if (onlineSourceRef.current !== key && episode.status === 'completed') rejectedLocalRef.current = localMediaKey(String(activeSeriesId), episode);
     showToast('正在重新获取本集片源…');
-    startOnlinePlay(currentIndex, currentPosition(), true, loadedMediaRef.current ? !loadedMediaRef.current.element.paused : pendingAutoplayRef.current);
+    startOnlinePlay(index, currentPosition(), true, loadedMediaRef.current ? !loadedMediaRef.current.element.paused : pendingAutoplayRef.current);
     return true;
   }
 
@@ -1220,10 +1237,10 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
           <h2>我的剧库</h2>
         </div>
         <div className="player-header-right" id="player-management">
-          <p className="player-download-quality-hint" id="player-download-quality-hint">清晰度用于在线播放、自动缓存和新建下载。自动清理缓存，手动下载单独保留。</p>
+          <p className="player-download-quality-hint" id="player-download-quality-hint">画质设置同步用于播放、缓存和新下载。自动缓存前后各 5 集。</p>
           <span className="player-stat">已下载 {playableCount} / {episodes.length || 0} 集</span>
 
-          <span className="player-stat">自动缓存前后各 5 集 · 默认 H.264 兼容</span>
+
           {seriesCompat && <button className="btn btn-outline btn-sm" onClick={restoreSeriesDecode}
             title="默认使用 H.264 兼容格式并提前准备附近集数，保持原视频尺寸。点击可将本剧改为自动解码。">
             本剧：兼容解码 · 恢复自动
@@ -1245,7 +1262,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
             连播 {autoNext ? '开' : '关'}
           </button>
           <label className="player-download-quality">
-            <span>播放 / 下载清晰度</span>
+            <span>清晰度</span>
             <select className="input-field" value={downloadQuality} disabled={qualityLoading}
               aria-describedby="player-download-quality-hint"
               onChange={(event) => changeQuality(event.target.value)}>
@@ -1274,7 +1291,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
       {/* 剧集选择：当前剧 + 下拉管理面板（替代原来会越堆越长的横条） */}
       <div className="player-series-row" hidden={actionsHidden}>
         <div className="player-series-current">
-          <span className="player-series-label">正在播放</span>
+          <span className="player-series-label">当前剧集</span>
           <span className="player-series-name" title={detail ? detail.series_title : ''}>
             {detail ? detail.series_title : '—'}
           </span>
@@ -1338,7 +1355,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
                     }}
                   >
                     <div className="series-row-cover">
-                      <CoverImage cover={s.cover} alt="" loading="lazy" fallback={<Film size={14} />} />
+                      <CoverImage cover={s.cover} alternate={s.episodes?.[0]?.cover} alt="" loading="lazy" fallback={<Film size={14} />} />
                     </div>
                     <div className="series-row-body">
                       <div className="series-row-title">{s.series_title}</div>
@@ -1637,7 +1654,16 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
       </div>
 
       <section className="player-episode-panel" id="player-episode-panel" aria-label="选集">
-      <h3 className="portrait-episode-heading">选集</h3>
+      <div className="player-episode-heading">
+        <h3>选集 <span>共 {episodes.length} 集</span></h3>
+        {episodes.length > 20 && <select className="input-field episode-jump" aria-label="跳转到指定集"
+          value={current?.vid_index ?? ''} onChange={event => goToEpisode(Number(event.target.value))}>
+          {!current && <option value="" disabled>跳转</option>}
+          {episodes.map(ep => <option key={ep.vid_index} value={ep.vid_index} disabled={ep.locked === true}>
+            第 {ep.vid_index} 集{ep.locked ? '（锁定）' : ''}
+          </option>)}
+        </select>}
+      </div>
       {/* 播放中的集信息 */}
       {current && (
         <div className="player-now">
@@ -1655,7 +1681,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
       {episodes.some((ep) => ep.locked) && <p className="player-tips">锁定集需在来源平台解锁，本应用不提供解锁；连播会跳过锁定集。</p>}
 
       {/* 分集列表 */}
-      <div className="player-episodes">
+      <div className="player-episodes" ref={episodeGrid}>
         {episodes.map((ep) => {
           const isCurrent = ep.vid_index === currentIndex;
           return (
@@ -1686,12 +1712,13 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
         })}
       </div>
 
-      <div className="player-tips">
-        快捷键：{SHORTCUT_ACTIONS.map(action => `${formatShortcut(shortcuts[action.id])} ${action.label}`).join(' · ')}。可在设置中更改。
+      <details className="player-tips">
+        <summary>快捷键与播放说明</summary>
+        {SHORTCUT_ACTIONS.map(action => `${formatShortcut(shortcuts[action.id])} ${action.label}`).join(' · ')}。可在设置中更改。
         <br />
         <b>未锁定的灰色分集点一下即可在线播放</b>（不保存到下载目录）；双击才加入下载队列。
         连播时遇到未下载的集会自动转在线播放。
-      </div>
+      </details>
 
       </section>
       </div>

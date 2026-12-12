@@ -139,6 +139,21 @@ module.exports = { mount };
 if (require.main === module) (async () => {
   let failures = 0;
   const test = async (name, fn) => { if (process.argv[2] && !name.includes(process.argv[2])) return; try { await fn(); console.log(`PASS ${name}`); } catch (e) { failures++; console.error(`FAIL ${name}: ${e.stack}`); } };
+  await test('jumping to episode 88 retries the requested episode on compatibility failure', async () => {
+    for (const failure of ['response', 'exception']) {
+      const ui = mount({ episodeCount: 100, settings: { playback_decode_mode: 'compat' },
+        transcode: async () => {
+          if (failure === 'exception') throw new Error('connection lost');
+          return { success: false, error: 'connection lost' };
+        } });
+      await ui.flush();
+      ui.find(node => node.props['aria-label'] === '跳转到指定集').props.onChange({ target: { value: '88' } });
+      await ui.flush();
+      assert.deepEqual(ui.transcodes.map(p => [p.vidIndex, p.vid]), [[88, 'v88'], [88, 'v88']]);
+      assert.equal(ui.find(node => node.props['aria-label'] === '第 88 集').props['aria-pressed'], true);
+      ui.unmount();
+    }
+  });
   await test('online unsupported-source error reconnects once without decoder certainty or automatic transcode', async () => {
     const ui = mount({ props: { target: { seriesId: 'A', vidIndex: 1, ts: 1 } } }); await ui.flush();
     ui.error(4); await ui.flush();

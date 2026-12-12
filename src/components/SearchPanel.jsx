@@ -12,7 +12,7 @@ import { mediaSourceLabel } from './mediaSourcesModel.mjs';
  * SearchPanel —— 按所选来源搜索短剧
  * 拿到 series_id 后交给父组件走既有的「拉全集 + 选集下载」流程。
  */
-function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
+function SearchPanel({ onSelectSeries, onSwitchToInput, active = true, searchFocus = 0 }) {
   const [source, setSource] = useState('all');
   const { sources: mediaSources, revision: sourceRevision, loading: sourcesLoading, error: sourcesError } = useMediaSources();
   const requestVersion = useRef(0);
@@ -22,6 +22,13 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
   const [history, setHistory] = useState(readSearchHistory);
   const [historyError, setHistoryError] = useState('');
   const inputRef = useRef(null);
+  const lastFocus = useRef(0);
+  useEffect(() => {
+    if (!active || searchFocus === lastFocus.current) return;
+    lastFocus.current = searchFocus;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [searchFocus, active]);
   const suggestions = getSearchSuggestions(keyword, history);
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState(null); // null=未搜索, []=无结果
@@ -140,7 +147,9 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
       const res = await window.electronAPI.searchResolve(item.series_id, { series_title: item.series_title, episode_count: item.episode_count, season_index: item.season_index, publisher: item.publisher, studio: item.studio });
       if (request !== requestVersion.current) return;
       if (res && res.success && res.data) {
-        onSelectSeries(res.data);
+        const sameSeries = String(res.data.series_id) === String(item.series_id);
+        const alternate = res.data.cover === item.cover ? item.alternateCover : item.cover;
+        onSelectSeries({ ...res.data, alternate: sameSeries ? alternate : '' });
       } else {
         setError(res?.error || '拉取分集失败');
       }
@@ -159,15 +168,10 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
   };
 
   return (
-    <div className="hongguo-card">
-      <div className="card-header-title">
-        <Search size={18} />
-        <span>搜索短剧</span>
-        <label className="source-control">来源<select className="input-field" aria-label="短剧来源" value={source} onChange={(e) => switchSource(e.target.value)}><option value="all">全部来源</option>{mediaSources.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
-      </div>
-
-      {sourcesError && <p className="settings-hint" role="status">来源列表更新失败，暂用上次列表；可在设置重新保存来源后重试。</p>}
+    <div className="hongguo-card search-panel">
+      {sourcesError && <p className="settings-hint" role="status">来源列表更新失败，暂用上次列表。可在设置中重新保存来源。</p>}
       <div className="input-group">
+        <label className="source-control">来源<select className="input-field" aria-label="短剧来源" value={source} onChange={(e) => switchSource(e.target.value)}><option value="all">全部来源</option>{mediaSources.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
         <input
           type="text"
           className="input-field"
@@ -176,7 +180,7 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
           ref={inputRef}
           list="local-search-suggestions"
           autoComplete="off"
-          placeholder="输入剧名，例如：一村人养一个神"
+          placeholder="输入剧名或关键词"
           value={keyword}
           onChange={(e) => changeKeyword(e.target.value)}
           onKeyDown={(e) => isSubmitKey(e) && doSearch()}
@@ -198,19 +202,12 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
       <datalist id="local-search-suggestions">
         {suggestions.map(({ term, source: origin }) => <option key={term} value={term} label={origin} />)}
       </datalist>
-      <p className="settings-hint search-suggestions-hint" id="search-suggestions-hint">本机联想：匹配搜索历史和本次浏览过的真实剧名。</p>
-      {history.length > 0 && <div className="search-history">
+      <p className="settings-hint search-suggestions-hint" id="search-suggestions-hint">输入关键词可联想本机搜索记录和最近浏览的剧名。</p>
+      {!results && !loading && history.length > 0 && <div className="search-history">
         <div className="search-history-heading"><span>本机搜索历史</span><button type="button" className="btn-chip" onClick={clearHistory}>清除历史</button></div>
         <div className="search-history-terms">{history.map((term) => <button type="button" className="btn-chip" key={term} title={term} onClick={() => { changeKeyword(term); inputRef.current?.focus(); }}>{term}</button>)}</div>
       </div>}
       {historyError && <p className="search-history-error" role="alert">{historyError}</p>}
-      <p className="settings-hint" style={{ marginTop: 8 }}>
-        {source === 'all' ? '同时搜索所有已启用来源，结果标明来源；选择一部即可查看全部剧集。' : '按剧名查找，选择一部即可查看全部剧集。'}
-      </p>
-
-      {results === null && !loading && !error && (
-        <div className="search-welcome"><Search size={36} /><h3>好故事，从一个名字开始</h3><p>输入完整剧名或关键词，发现你想看的短剧。</p></div>
-      )}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
 
       {loading && (
@@ -241,17 +238,17 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
         <>
           <div className="search-count">找到 {results.length} 部相关短剧</div>
           <div className="search-grid">
-            {results.map((item) => (
+            {results.map((item, index) => (
               <button
                 type="button"
                 disabled={pickingId !== ''}
                 key={`${item.source}:${item.series_id}`}
                 className={`search-card ${pickingId === item.series_id ? 'picking' : ''}`}
                 onClick={() => pickingId === '' && pick(item)}
-                title={`点击查看并下载：${item.series_title}`}
+                title={`查看剧集 · ${item.series_title}`}
               >
                 <div className="search-cover">
-                  <CoverImage cover={item.cover} alt={item.series_title} loading="lazy"
+                  <CoverImage cover={item.cover} alternate={item.alternateCover} alt="" loading={index < 8 ? 'eager' : 'lazy'}
                     fallback={<div className="cover-placeholder"><Film size={22} /></div>} />
                 </div>
                 <div className="search-card-body">
@@ -262,7 +259,7 @@ function SearchPanel({ onSelectSeries, onSwitchToInput, active = true }) {
                         <RefreshCw size={13} className="spin" /> 正在拉取分集…
                       </>
                     ) : (
-                      <><span className="badge">{mediaSourceLabel(item.source, mediaSources)}</span>查看剧集</>
+                      <><span className="badge">{mediaSourceLabel(item.source, mediaSources)}</span>{item.episode_count > 0 ? `共 ${item.episode_count} 集` : '查看剧集'}</>
                     )}
                   </div>
                 </div>

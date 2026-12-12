@@ -22,3 +22,5 @@
 .history-empty h2 { margin: 16px 0 8px; color: var(--text-primary); }
 .history-empty .btn { margin-top: 20px; }
 @media (max-width: 900px) { .history-header { align-items: flex-start; flex-wrap: wrap; } .history-resume { gap: 12px; } .history-action { font-size: 12px; } .history-sequels { padding-left: 8px; } }
+.history-copy progress { max-width: 280px; }
+.history-resume:hover .history-copy progress::-webkit-progress-bar { background: var(--border-strong); }

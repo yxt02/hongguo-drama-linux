@@ -9,6 +9,7 @@ const detail = (id) => ({ series_id: id, series_title: id, total: 2, episodes: [
 const ok = data => ({ success: true, data });
 
 function mount(file, api, props = {}) {
+  if (file === 'Player') props = { setEpisodesOpen() {}, ...props };
   const slots = [], effects = [], cleanups = [];
   const timers = new Map();
   let timerId = 0;
@@ -22,11 +23,30 @@ function mount(file, api, props = {}) {
     useCallback: (fn, deps) => react.useMemo(() => fn, deps),
     useEffect: (fn, deps) => { const i = cursor++; if (changed(slots[i], deps)) { slots[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } },
   };
+  react.useLayoutEffect = react.useEffect;
   const fallback = () => Promise.resolve({});
-  const window = { electronAPI: new Proxy(api, { get: (obj, key) => obj[key] || (key.startsWith('on') ? () => () => {} : fallback) }), addEventListener() {}, removeEventListener() {} };
+  // These tests exercise prepareOnlinePlay, so use the app's saved automatic decoder preference.
+  const storage = new Map([['hongguo:series-auto:v1', '["A","X"]']]);
+  const window = { localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }, electronAPI: new Proxy(api, { get: (obj, key) => obj[key] || (key.startsWith('on') ? () => () => {} : fallback) }), addEventListener() {}, removeEventListener() {} };
   const source = transformSync(fs.readFileSync(`${__dirname}/${file}.jsx`, 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
-  const loadHelper = () => { const module = { exports: {} }; vm.runInNewContext(transformSync(fs.readFileSync(`${__dirname}/episodeRange.js`, 'utf8'), { loader: 'js', format: 'cjs' }).code, { module, exports: module.exports }); return module.exports; };
-  const context = { module: { exports: {} }, exports: {}, require: name => name === 'react' ? react : name === './useDialogKeyboard' ? () => {} : name === './episodeRange' ? loadHelper() : {}, window, document: { querySelector: () => null }, navigator: {}, crypto: require('node:crypto').webcrypto, setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; }, clearTimeout: id => timers.delete(id), setInterval: () => 1, clearInterval() {}, console };
+  const media = require('./mediaSourcesModel.mjs');
+  const modules = {
+    react,
+    './useDialogKeyboard': () => {},
+    './useMediaSources': () => ({ sources: media.BUILTIN_MEDIA_SOURCES, revision: 0 }),
+    './mediaSourcesModel.mjs': media,
+    './components/useStealthWindow': () => ({ stealthMode: false }),
+    './VideoEnhancement': { useVideoEnhancement: () => ({ mode: 'original', status: {}, setStatus() {} }) },
+    './CommentDanmaku': { useCommentDanmaku: () => ({ enabled: false, settings: {}, comments: [] }) },
+    './theme': { initializeTheme() {} },
+  };
+  for (const name of ['./episodeRange', '../searchHistory', '../shortcuts', '../decodeWatch']) {
+    const module = { exports: {} };
+    const code = transformSync(fs.readFileSync(require.resolve(name), 'utf8'), { loader: 'js', format: 'cjs' }).code;
+    vm.runInNewContext(code, { module, exports: module.exports, window });
+    modules[name] = module.exports;
+  }
+  const context = { module: { exports: {} }, exports: {}, require: name => modules[name] || {}, window, document: { querySelector: () => null }, navigator: {}, crypto: require('node:crypto').webcrypto, setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; }, clearTimeout: id => timers.delete(id), setInterval: () => 1, clearInterval() {}, console };
   context.exports = context.module.exports;
   vm.runInNewContext(source, context);
   Component = context.module.exports.default;
@@ -34,7 +54,7 @@ function mount(file, api, props = {}) {
   const nodes = () => { const out = []; const walk = n => { if (!n || typeof n !== 'object') return; out.push(n); n.children?.forEach(walk); }; walk(tree); return out; };
   const text = n => typeof n === 'string' || typeof n === 'number' ? String(n) : n?.children?.map(text).join('') || '';
   const find = predicate => nodes().find(predicate);
-  const button = label => find(n => n.type === 'button' && text(n).includes(label));
+  const button = label => find(n => n.type === 'button' && (text(n).includes(label) || n.props['aria-label'] === label));
   const flush = async () => { for (let i = 0; i < 30; i++) { await Promise.resolve(); render(); } };
   render();
   const advanceTimers = (ms) => { for (const [id, timer] of [...timers]) if (timer.delay <= ms) { timers.delete(id); timer.fn(); } };
@@ -60,18 +80,47 @@ function mount(file, api, props = {}) {
     await ui.flush(); ui.find(n => n.props.className === 'browse-card').props.onClick(); await ui.flush();
     await ui.button('立即播放').props.onClick(); assert.equal(payload?.vidIndex, 1); ui.unmount();
   });
+  await test('playing a specific episode and selecting downloads remain independent', async () => {
+    const played = [], submitted = [];
+    const ui = mount('Browse', {
+      getSeriesList: async () => [], browseCategories: async () => [],
+      browseList: async () => ({ success: true, results: [{ series_id: 'A', series_title: 'A', cover: 'poster' }] }),
+      searchResolve: async () => ok(detail('A')), getSeriesEpisodes: async () => ok(detail('A')),
+      playSeries: async payload => { played.push(payload.vidIndex); return { success: true }; },
+      hongguoDownloadBatch: async payload => { submitted.push(payload.episodes.map(ep => ep.vid_index)); return { success: true }; },
+    });
+    const open = async () => { await ui.flush(); ui.find(n => n.props.className === 'browse-card').props.onClick(); await ui.flush(); };
+    await open();
+    assert.equal(ui.find(n => n.props.className === 'browse-drawer-cover').props.alternate, 'poster');
+    await ui.button('播放第 2 集').props.onClick(); await ui.flush();
+    assert.deepEqual(played, [2]); assert.equal(submitted.length, 0);
+    await open(); ui.button('批量下载').props.onClick(); ui.render();
+    ui.button('选择第 1 集').props.onClick(); ui.render();
+    await ui.button('下载选中 (1)').props.onClick();
+    assert.deepEqual(played, [2]); assert.deepEqual(submitted.flat(), [2]);
+    ui.unmount();
+  });
+  await test('search playback uses the chosen starting episode', async () => {
+    let played;
+    const ui = mount('HongguoDownload', { playSeries: async p => { played = p; return { success: true }; } });
+    ui.find(n => n.props.onSelectSeries).props.onSelectSeries(detail('123')); ui.render();
+    ui.find(n => n.props['aria-label'] === '选择播放起始集').props.onChange({ target: { value: '2' } }); ui.render();
+    await ui.button('立即播放').props.onClick(); assert.equal(played.vidIndex, 2); ui.unmount();
+  });
   await test('late old online prepare cannot replace latest episode, and unmount releases it', async () => {
     const first = deferred(), second = deferred(), released = [], requested = [];
     const ui = mount('Player', { getSeriesList: async () => [{ series_id: 'A' }], getSeriesEpisodes: async () => ok(detail('A')), getPlaybackPosition: async () => null, prepareOnlinePlay: p => { requested.push(p); return requested.length === 1 ? first.promise : second.promise; }, releaseOnlinePlay: async p => released.push(p) });
-    await ui.flush(); const firstButton = ui.find(n => n.props['aria-label'] === '第 1 集'); assert.ok(firstButton, ui.text()); firstButton.props.onClick(); ui.render();
+    await ui.flush(); const firstButton = ui.find(n => n.props['aria-label'] === '第 1 集'); assert.ok(firstButton, ui.text()); firstButton.props.onClick(); await ui.flush();
     ui.find(n => n.props['aria-label'] === '第 2 集').props.onClick(); ui.render();
     second.resolve({ success: true, url: 'hongguo-stream://new', streamId: 'new' }); await ui.flush();
     first.resolve({ success: true, url: 'hongguo-stream://old', streamId: 'old' }); await ui.flush();
     assert.equal(ui.find(n => n.type === 'video')?.props.src, 'hongguo-stream://new');
     assert.ok(requested.every(p => p.requestId), 'each prepare must be cancellable');
     ui.find(n => n.type === 'video').props.onError({ currentTarget: { error: { code: 2 } } });
-    ui.render();
-    assert.ok(ui.button('在线播放'), 'network error must offer preparation retry');
+    await ui.flush();
+    assert.equal(requested.length, 3, 'network error must reconnect once');
+    assert.equal(requested.at(-1).force, true);
+    assert.equal(requested.at(-1).vidIndex, 2);
     assert.ok(!ui.text().includes('当前片源无法正常解码'), 'network error must not claim decoder failure');
     ui.unmount(); assert.ok(released.some(p => p.streamId === 'old')); assert.ok(released.some(p => p.streamId === 'new'));
   });
@@ -133,7 +182,7 @@ function mount(file, api, props = {}) {
     const ui = mount('HongguoDownload', {});
     ui.find(n => n.props.onSelectSeries).props.onSelectSeries(data); ui.render();
     assert.ok(ui.button('下载选中集数 (2/2)'), 'web-unavailable episodes remain selected for the App fallback');
-    assert.ok(ui.text().includes('网页源提供前 1 集，后续集数自动尝试 App 片源'));
+    assert.ok(!ui.text().includes('网页源'), 'legacy preview metadata must not advertise web playback');
     ui.find(n => n.props['aria-label'] === '选择集数范围').props.onChange({ target: { value: '1-999999999' } }); ui.render();
     vm.runInNewContext('apply()', { apply: ui.button('应用').props.onClick }, { timeout: 100 }); ui.render();
     assert.ok(ui.button('下载选中集数 (2/2)'), 'manual selection must keep the API fallback available'); ui.unmount();
@@ -253,6 +302,8 @@ function mount(file, api, props = {}) {
     const data = detail('X'); data.episodes[0].locked = true; let played, submitted;
     const ui = mount('Browse', { getSeriesList: async () => [], browseCategories: async () => [], browseList: async () => ({ success: true, results: [{ series_id: 'X', series_title: 'X' }] }), searchResolve: async () => ok(data), getSeriesEpisodes: async () => ok(data), playSeries: async p => { played = p; return { success: false }; }, hongguoDownloadBatch: async p => { submitted = p; return { success: false }; } });
     await ui.flush(); ui.find(n => n.props.className === 'browse-card').props.onClick(); await ui.flush();
+    assert.ok(!ui.button('下载选中'), 'opening a series defaults to playback');
+    ui.button('批量下载').props.onClick(); ui.render();
     assert.ok(ui.button('下载选中 (1)')); ui.button('全选').props.onClick(); ui.render(); assert.ok(ui.button('下载选中 (1)'));
     ui.find(n => n.props['aria-label'] === '选择集数范围').props.onChange({ target: { value: '1-2' } }); ui.render(); ui.button('应用').props.onClick(); ui.render(); assert.ok(ui.button('下载选中 (1)'));
     await ui.button('立即播放').props.onClick(); assert.equal(played.vidIndex, 2);
@@ -264,8 +315,9 @@ function mount(file, api, props = {}) {
     const ui = mount('Player', { getSeriesList: async () => [{ series_id: 'X' }], getSeriesEpisodes: async () => ok(data), getPlaybackPosition: async () => null, prepareOnlinePlay: async p => { requested.push(p); return { success: true, url: `hongguo-stream://${p.vidIndex}` }; }, downloadSingleEpisode: async (sid, n) => { downloaded.push(n); return { success: true, count: 1 }; } }, { target: { seriesId: 'X', vidIndex: 1, ts: 1 } });
     await ui.flush(); const locked = ui.find(n => n.props['aria-label'] === '第 2 集'); assert.equal(locked.props.disabled, true);
     locked.props.onClick(); await ui.flush(); assert.equal(requested.length, 1, 'handler must also guard locked');
+    await ui.button('下载后续未完成集').props.onClick(); assert.deepEqual(downloaded, [3]);
     ui.find(n => n.type === 'video').props.onEnded(); await ui.flush(); assert.equal(requested.at(-1).vidIndex, 3);
-    await ui.button('下载未完成集').props.onClick(); assert.deepEqual(downloaded, [1, 3]); ui.unmount();
+    ui.unmount();
   });
   await test('xifan merge progress retains completed episode count', async () => {
     let update;
@@ -302,6 +354,7 @@ function mount(file, api, props = {}) {
     ui.find(n => n.props.onSelectSeries).props.onSelectSeries(detail('A')); ui.render();
     assert.ok(ui.find(n => n.props.onSelectSeries), 'search results must survive selecting a series');
     ui.button('搜索剧集').props.onClick(); ui.render();
+    ui.button('剧集详情').props.onClick(); ui.render();
     assert.ok(ui.button('下载选中集数 (2/2)'), 'episode selection must survive returning to search');
     ui.unmount();
   });
@@ -332,11 +385,11 @@ function mount(file, api, props = {}) {
   for (const file of ['HongguoDownload', 'Browse']) await test(`${file} range accepts Chinese separators and rejects partial numbers without changing selection`, async () => {
     const data = detail('range'); data.total = 3; data.episodes.push(episode(3));
     const ui = mount(file, { getSeriesList: async () => [], browseCategories: async () => [], browseList: async () => ({ success: true, results: [{ series_id: 'range', series_title: 'range' }] }), searchResolve: async () => ok(data), getSeriesEpisodes: async () => ok(data) });
-    if (file === 'Browse') { await ui.flush(); ui.find(n => n.props.className === 'browse-card').props.onClick(); await ui.flush(); }
+    if (file === 'Browse') { await ui.flush(); ui.find(n => n.props.className === 'browse-card').props.onClick(); await ui.flush(); ui.button('批量下载').props.onClick(); ui.render(); }
     else { ui.find(n => n.props.onSelectSeries).props.onSelectSeries(data); ui.render(); }
     const input = () => ui.find(n => n.props['aria-label'] === '选择集数范围');
     input().props.onChange({ target: { value: '1，3' } }); ui.render(); ui.button('应用').props.onClick(); ui.render();
-    const selected = () => ui.nodes().filter(n => n.props['aria-pressed'] === true).length;
+    const selected = () => ui.nodes().filter(n => /^(ep-chip|episode-card)/.test(n.props.className) && n.props['aria-pressed'] === true).length;
     assert.equal(selected(), 2, 'Chinese commas must select both episodes');
     input().props.onChange({ target: { value: '2oops' } }); ui.render(); ui.button('应用').props.onClick(); ui.render();
     assert.equal(selected(), 2, 'invalid input must preserve selection');
