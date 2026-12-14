@@ -28,6 +28,31 @@ const appSource = require('../src/native/app-source');
     assert.deepEqual(api.episodes.map(item => item.vid), ['21']);
     assert.equal(api.series_id, '123457');
 
+    const legacyPost = axios.post;
+    const longId = '7709026424497130521';
+    axios.post = async () => ({ status: 200, headers: {}, data: Buffer.from(
+      `{"code":0,"data":{"${longId}":{"video_data":{"series_id":${longId},"video_list":[{"vid":7690112243203050521}]}}}}`) });
+    assert.equal((await fetchEpisodeList(longId)).episodes[0].vid, '7690112243203050521');
+
+    let attempts = 0;
+    axios.post = async () => ({ status: 200, headers: {}, data: Buffer.alloc(0) });
+    appSource.fetchAppEpisodeList = async (sid, opts) => {
+      attempts++;
+      if (attempts !== 2) throw Object.assign(new Error('拒绝'), { code: 'BUSINESS_REJECTED' });
+      assert.ok(opts.deadline <= Date.now() + 6000);
+      return { series_id: sid, episode_cnt: 70, video_list: Array.from({ length: 70 },
+        (_, i) => ({ vid: String(i + 100), vid_index: i + 1 })) };
+    };
+    const [recovered, duplicate] = await Promise.all([fetchEpisodeList('88881'), fetchEpisodeList('88881')]);
+    assert.equal(recovered.source, 'app');
+    assert.equal(recovered.episodes[69].vid, '169');
+    assert.equal(recovered, duplicate);
+    assert.equal(attempts, 2);
+    axios.post = async () => ({ status: 200, headers: { 'retry-after': '60' }, data: '' });
+    await assert.rejects(fetchEpisodeList('88882'), { code: 'RATE_LIMITED' });
+    assert.equal(attempts, 3);
+    axios.post = legacyPost;
+
     const appId = '123460';
     const episodes = [{ vid: '7690112243203050521', vid_index: 2, content_type: 1001 },
       { vid: '7690112243203050522', vid_index: 1 }];

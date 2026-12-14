@@ -143,3 +143,14 @@ test('empty keywords are rejected without a request', async () => {
   await assert.rejects(searchHongguo('   ', { request: async () => { calls++; } }), /搜索词/);
   assert.equal(calls, 0);
 });
+
+test('search preserves the exact season ID when returned as a JSON number', async () => {
+  const axios = require('axios');
+  const previous = axios.defaults.adapter;
+  try {
+    axios.defaults.adapter = async config => ({ status: 200, config, headers: {},
+      data: '{"searchList":[{"video_data":{"series_id":7703101760809749528,"series_title":"魔神人生：弃子问天第二季","episode_cnt":586}}]}' });
+    const result = await searchHongguo('魔神人生：弃子问天第二季', { cache: false, retries: 0 });
+    assert.equal(result.results[0].series_id, '7703101760809749528');
+  } finally { axios.defaults.adapter = previous; }
+});

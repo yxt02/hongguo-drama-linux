@@ -7,6 +7,7 @@
  * 接口未公开，字段或可用性可能变化：调用方应保留页面嗅探作为兜底。
  */
 const axios = require('axios');
+const { preserveHongguoId } = require('./hongguo-id');
 const { seasonMetadata } = require('./season-groups');
 
 const SITE_ORIGIN = 'https://hongguoduanju.com';
@@ -165,6 +166,7 @@ async function defaultRequest(keyword, page, { timeout }) {
       },
       timeout,
       responseType: 'json',
+      parseReviver: preserveHongguoId,
       maxRedirects: 5,
     });
   } catch (error) {

@@ -1,3 +1,4 @@
+const { preserveHongguoId } = require('./hongguo-id');
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
@@ -106,6 +107,7 @@ async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0
       if (res.status !== 200) {
         throw new Error(`HTTP ${res.status}`);
       }
+      if (res.headers?.['retry-after']) throw Object.assign(new Error('接口要求稍后重试'), { code: 'RATE_LIMITED' });
       if (buf.length === 0) {
         // 服务端返回 200 但无任何内容：网关在做业务处理前就丢弃了请求
         const err = new Error(
@@ -117,8 +119,9 @@ async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0
         throw err;
       }
       const text = buf.toString('utf8');
+      if (!text.trim()) throw Object.assign(new Error('空响应'), { code: 'EMPTY_RESPONSE' });
       try {
-        return JSON.parse(text);
+        return JSON.parse(text, preserveHongguoId);
       } catch (e) {
         const err = new Error(`响应不是合法 JSON（HTTP 200，${buf.length} 字节）: ${text.slice(0, 100)}`);
         err.detail = signal;
@@ -303,7 +306,8 @@ async function fetchEpisodeList(seriesId, options = {}) {
   if (!/^\d{1,30}$/.test(String(seriesId))) throw new Error('剧集编号无效');
   return cachedRequest(`episodes:${seriesId}`, 60000,
     () => fetchEpisodeListFresh(seriesId, { deadline: Number(options.deadline) || 0 }),
-    { force: options.force === true, maxStale: 10 * 60 * 1000 });
+    { force: options.force === true, maxStale: 10 * 60 * 1000,
+      canUseStale: error => !error.locked && !['ACCESS_DENIED', 'SECURITY_BLOCKED'].includes(error.code) });
 }
 
 function episodeId(value) {
@@ -354,15 +358,27 @@ function parseAppEpisodeDirectory(vd, sid, source) {
   };
 }
 
+function checkDirectoryFailure(error) {
+  const status = error.status || error.response?.status;
+  const code = status === 429 ? 'RATE_LIMITED' : [401, 403].includes(status) ? 'ACCESS_DENIED' : error.code;
+  if (error.locked || ['RATE_LIMITED', 'ACCESS_DENIED', 'SECURITY_BLOCKED'].includes(code)) {
+    throw Object.assign(new Error('分集目录读取失败：' + sourceFailure('app', error).message), { code, locked: error.locked });
+  }
+}
+
 async function fetchEpisodeListFresh(seriesId, { deadline = Date.now() + 24000 } = {}) {
   const sid = String(seriesId);
   const limit = deadline || Date.now() + 24000;
   const reasons = [];
+  const app = require('./app-source');
+  let retryDetail = false;
   try {
-    const app = require('./app-source');
     const vd = await app.fetchAppEpisodeList(sid, { deadline: Math.min(limit, Date.now() + 14000) });
     return parseAppEpisodeDirectory(vd, sid, 'app');
   } catch (error) {
+    checkDirectoryFailure(error);
+    retryDetail = ['BUSINESS_REJECTED', 'EMPTY_RESPONSE', 'TIMEOUT', 'NETWORK_ERROR'].includes(sourceFailure('app', error).code)
+      && error.code !== 'DEVICE_REGISTRATION_FAILED';
     reasons.push(`App 详情（${error.code ? sourceFailure('app', error).message : error.message}）`);
   }
   try {
@@ -372,8 +388,22 @@ async function fetchEpisodeListFresh(seriesId, { deadline = Date.now() + 24000 }
     if (response?.code !== 0) throw Object.assign(new Error('备用接口拒绝请求'), { code: 'BUSINESS_REJECTED' });
     return parseAppEpisodeDirectory(response.data?.[sid]?.video_data, sid, 'app-preload');
   } catch (error) {
+    checkDirectoryFailure(error);
     const reason = /不一致|不完整/.test(error.message) ? error.message : sourceFailure('app', error).message;
     reasons.push(`App 目录备用接口（${reason}）`);
+    // A transient detail failure can clear while legacy preload still returns no bytes.
+    if (retryDetail && ['EMPTY_RESPONSE', 'TIMEOUT', 'NETWORK_ERROR'].includes(sourceFailure('app', error).code)
+        && limit - Date.now() >= 1000) {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      try {
+        const detail = await app.fetchAppEpisodeList(sid, { deadline: Math.min(limit, Date.now() + 6000) });
+        return parseAppEpisodeDirectory(detail, sid, 'app');
+      } catch (retry) {
+        checkDirectoryFailure(retry);
+        const message = /不一致|不完整/.test(retry.message) ? retry.message : sourceFailure('app', retry).message;
+        reasons.push(`App 目录重试（${message}）`);
+      }
+    }
     throw new Error(`分集目录读取失败：${reasons.join('；')}`);
   }
 }
