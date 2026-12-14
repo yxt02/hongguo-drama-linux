@@ -29,6 +29,7 @@ const hongguo = require('./src/native/hongguo');
 const { normalizeDownloadQuality, meetsDownloadQuality } = require('./src/native/download-quality');
 const { decryptInWorker } = require('./src/native/decrypt-worker.cjs');
 const playbackCache = require('./src/native/playback-cache');
+const { openAppVideo } = require('./src/native/app-video-transfer');
 const store = require('./src/store');
 const watchHistory = require('./src/native/watch-history');
 const { fitWindowBounds } = require('./src/native/window-layout');
@@ -771,7 +772,7 @@ async function executeHongguoDownload(task) {
       }
     }
     if (!reusedCache) await withMediaRecovery(vid, hongguoInfo?.series_id, {
-      playInfo: checkedPlayInfo, quality, preferQuality: true, force: true, cancelToken: source.token,
+      playInfo: checkedPlayInfo, quality, preferQuality: true, cancelToken: source.token,
       contentType: hongguoInfo?.content_type,
     }, async playInfo => {
       source.token.throwIfRequested();
@@ -782,7 +783,7 @@ async function executeHongguoDownload(task) {
         publishDownloadFile(tmpPath,finalPath);
         return;
       }
-      const response = await requestMedia(playInfo, { cancelToken: source.token });
+      const response = await openAppVideo(playInfo, { cancelToken: source.token }, requestMedia);
       source.token.throwIfRequested();
       const totalLength = Number(response.headers['content-length']) || 0;
       task.totalBytes = totalLength;
@@ -2046,7 +2047,7 @@ async function withMediaRecovery(vid, seriesId, options, consume) {
       try {
         info = !round && options.playInfo || await awaitMediaOperation(hongguo.fetchPlayUrlSingle(vid, seriesId,
           { quality: options.quality, preferQuality: options.preferQuality, force: options.force || round > 0,
-            contentType, deferRoutes: [...failedRoutes] }), controller.signal, 30000);
+            contentType, background: !!options.background, freshOnly: !!options.refreshSource || round > 0, deferRoutes: [...failedRoutes] }), controller.signal, 30000);
       } catch (error) {
         cancelled();
         if (!recoverable(error)) throw error;
@@ -2331,7 +2332,7 @@ async function fetchDecryptedEpisodeOnce(vid, onProgress, seriesId, playInfo, si
   if (!playInfo?.url) throw new Error(playInfo?.error || '未获取到有效播放地址');
   if (signal?.aborted) throw new Error('已取消播放');
   if (playInfo.contentKey && !/^[a-f\d]{32}$/i.test(playInfo.contentKey)) throw new Error('片源解密密钥格式无效');
-  const response = await requestMedia(playInfo, { signal });
+  const response = await openAppVideo(playInfo, { signal }, requestMedia);
   const total = Number(response.headers['content-length']) || 0;
   if (total > maxBytes) { response.data.destroy(); throw new Error('该集过大，跳过预缓存'); }
   const chunks = [];
@@ -2446,7 +2447,7 @@ async function probePlaybackFile(file, quality, task) {
   if (!meetsDownloadQuality({ width: info.w, height: info.h }, quality)) throw new Error('片源未达到所选清晰度，未自动降级');
   return { codec: info.vcodec || info.codec || '', width: info.w, height: info.h, actualQuality: Math.min(info.w, info.h) + 'p' };
 }
-async function prepareDiskEpisode(vid, seriesId, quality, playInfo, signal, onProgress) {
+async function prepareDiskEpisode(vid, seriesId, quality, playInfo, signal, onProgress, background = false) {
   const directory = await fsp.mkdtemp(playbackCache.temporaryPrefix(playbackCacheDir(), playbackCache.cacheKey(vid, quality)));
   const entry = { vid: String(vid), seriesId: String(seriesId), quality, filePath: path.join(directory, 'video.mp4'),
     disk: { directory, readers: 0, managed: true }, source: /^custom:[^:]+/.exec(String(vid))?.[0] || /^(xifan|hema):/.exec(String(vid))?.[1] || 'hongguo', mediaSource: playInfo.source, codec: playInfo.codec || '' };
@@ -2454,7 +2455,7 @@ async function prepareDiskEpisode(vid, seriesId, quality, playInfo, signal, onPr
   try {
     if (playInfo.format === 'hls') await prepareHlsFile(playInfo, entry.filePath, { signal, onProgress });
     else {
-      const response = await requestMedia(playInfo, { signal });
+      const response = await (background ? requestMedia(playInfo, { signal }) : openAppVideo(playInfo, { signal }, requestMedia));
       const total = Number(response.headers['content-length']) || 0;
       let received = 0, lastProgress = 0;
       if (total > playbackCache.MAX_EPISODE_BYTES) { response.data.destroy(); throw new Error('单集超过 1GB，已停止自动缓存'); }
@@ -2487,6 +2488,7 @@ async function prepareDiskEpisode(vid, seriesId, quality, playInfo, signal, onPr
     entry.size = stat.size; entry.fileMtime = stat.mtimeMs;
     if (entry.size > playbackCache.MAX_EPISODE_BYTES) throw new Error('单集超过 1GB，已停止自动缓存');
     entry.complete = true; entry.validated = true; entry.lastUsed = Date.now();
+    hongguo.markAppMediaSuccess?.(playInfo);
     await fsp.unlink(input).catch(() => {});
     return entry;
   } catch (error) { await fsp.rm(directory, { recursive: true, force: true }); throw error; }
@@ -2548,11 +2550,11 @@ async function prepareManagedPlayback(payload) {
         job.promise = Promise.resolve().then(async () => {
           let prepared = manual ? await prepareManualPlayback(manual.savePath, descriptor, controller.signal) : null;
           if (!prepared) prepared = await withMediaRecovery(String(vid), seriesId,
-            { playInfo: checked, force, quality, preferQuality: true, signal: controller.signal },
+            { playInfo: checked, force, refreshSource: force, quality, background: payload.prefetch, preferQuality: true, signal: controller.signal },
             candidate => prepareDiskEpisode(vid, seriesId, quality, candidate, controller.signal, (received, total, phase) => {
               for (const active of onlineSessions.values()) if (active.cacheKey === key) sendToRenderer('online-play-progress',
                 { vid, seriesId, vidIndex, requestId: active.requestId, received, total, percent: total ? Math.floor(received / total * 100) : 0, phase: phase || 'downloading' });
-            }));
+            }, payload.prefetch));
           Object.assign(prepared, { vidIndex });
           if (controller.signal.aborted || !withinPlaybackWindow(prepared)) { disposeOnlineDisk(prepared); throw new Error('已取消播放'); }
           for (const active of onlineSessions.values()) if (active.job === job) active.entry = { ...prepared };
@@ -2599,7 +2601,7 @@ ipcMain.handle('prepare-online-play', async (event, payload) => {
                 received,total,percent:total?Math.floor(received/total*100):0,phase:phase||'downloading'});
             }
           };
-          const prepared = await withMediaRecovery(key,seriesId,{playInfo:checkedPlayInfo,force,signal:controller.signal},async playInfo => {
+          const prepared = await withMediaRecovery(key,seriesId,{playInfo:checkedPlayInfo,force,refreshSource:force,signal:controller.signal},async playInfo => {
             const entry = {size:0,lastUsed:Date.now(),seriesId:String(seriesId||''),vidIndex:Number(vidIndex)||0,
               // 让渲染器提前知道编码：本机解不了 HEVC 时可直接转兼容格式，不再先播一段黑屏。
               codec:String(playInfo.codec || '')};
@@ -2806,8 +2808,9 @@ ipcMain.handle('transcode-for-playback', async (event, payload = {}) => {
   const previous = compatPreparing.get(key);
   let job = previous;
   if (job && !job.cancelled && job.sourceVid !== String(payload.vid || '')) return { success: false, error: '该集已有不同来源的准备请求，请稍后重试' };
+  if (payload.refreshSource && job && !job.refreshSource && !job.cancelled) cancelCompatJob(job);
   if (!job || job.cancelled) {
-    job = { controller: new AbortController(), cancelled: false, requests: new Map(), sourceVid: String(payload.vid || ''),
+    job = { controller: new AbortController(), refreshSource: !!payload.refreshSource, cancelled: false, requests: new Map(), sourceVid: String(payload.vid || ''),
       vid: String(payload.vid || ''), seriesId: String(payload.seriesId), vidIndex: Number(payload.vidIndex), quality: normalizeDownloadQuality(payload.quality) };
     const clearing = compatClearing;
     job.promise = Promise.resolve().then(async () => {
@@ -2863,7 +2866,7 @@ async function transcodeForPlayback(payload, job = { controller: new AbortContro
 
     const quality = normalizeDownloadQuality(payload.quality);
     const out = compatPathFor(seriesId, vidIndex, quality);
-    const identity = compatIdentity(payload);
+    let identity = compatIdentity(payload);
     const ffmpegPath = resolveFfmpeg('ffmpeg');
     const ffprobePath = resolveFfmpeg('ffprobe');
     if (!force && fs.existsSync(out)) {
@@ -2884,21 +2887,36 @@ async function transcodeForPlayback(payload, job = { controller: new AbortContro
 
     if (!ffmpegPath) return { success: false, error: '未找到 ffmpeg，无法转码' };
 
-    // 1) 优先本地原件；强制重建时跳过在线缓存，重新获取输入。
+    // 1) 优先本地原件。重新连接片源时跳过在线缓存，单纯重建兼容格式仍可复用原片。
     let inputPath = filePath || null;
     if (!inputPath || !fs.existsSync(inputPath)) {
       const vid = payload.vid;
       if (!vid) return { success: false, error: '既没有本地文件，也没有 vid' };
-      const cached = onlineCache.get(playbackCache.cacheKey(vid, quality)) || (!force && onlineCache.get(String(vid)));
+      const key = playbackCache.cacheKey(vid, quality);
+      const previous = onlineCache.get(key);
+      const cached = !payload.refreshSource && (previous ||
+        (!force && onlineCache.get(String(vid))));
       if (cached?.filePath) { diskInput = cached; cached.disk.readers++; inputPath = cached.filePath; }
       else if (cached?.buffer) {
         tmpInput = path.join(getCompatDir(), '.tmp_' + randomUUID() + '.mp4');
         await fsp.writeFile(tmpInput, cached.buffer); inputPath = tmpInput;
       } else {
         // Every provider uses the same HLS/MP4 preparation, including a forced rebuild.
-        const prepared = await withMediaRecovery(vid, seriesId, { force: !!force, quality, preferQuality: true, signal },
-          candidate => prepareDiskEpisode(String(vid), seriesId, quality, candidate, signal, () => {}));
+        const prepared = await withMediaRecovery(vid, seriesId, { force: !!force, refreshSource: payload.refreshSource, quality, background: payload.background, preferQuality: true, signal },
+          candidate => prepareDiskEpisode(String(vid), seriesId, quality, candidate, signal, () => {}, payload.background));
         diskInput = prepared; prepared.disk.readers++; inputPath = prepared.filePath;
+        // Keep the verified original for downloads and replay in the active window.
+        // Never overwrite a newer preparation or retain a cancelled input.
+        if (prepared.mediaSource === 'app' && !signal.aborted && playbackWindow && withinPlaybackWindow(prepared)
+            && !onlinePreparing.has(key) && onlineCache.get(key) === previous) {
+          prepared.vidIndex = Number(vidIndex);
+          try {
+            playbackCache.save(prepared);
+            deleteOnlineCacheEntry(key);
+            onlineCache.set(key, prepared);
+            identity = compatIdentity(payload);
+          } catch (error) { console.warn('[Compat] 无法保留原片缓存', error.message); }
+        }
       }
     }
 

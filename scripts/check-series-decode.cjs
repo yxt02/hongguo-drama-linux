@@ -53,15 +53,15 @@ const originals = ui => ui.prepares.filter(p => !p.prefetch);
     assert.equal(ui.transcodes[1].filePath, '/mock-2.mp4');
     assert.equal(ui.prepares.length, 0); assert.equal(ui.find(n => n.type === 'video').props.src, 'file:///mock-compat.mp4'); ui.unmount();
   });
-  await test('compatibility preparation is serial, future-first and limited to the current plus/minus five window', async () => {
+  await test('compatibility preparation is serial and skips locked episodes in the next two selections', async () => {
     const gates = [], storage = new Map([[KEY, '["A"]']]); let active = 0, peak = 0;
     const ui = mount({ storage, episodeCount:20, props:target('A', 10), lockedIndexes:[12], backgroundTranscode:p => {
       const gate = deferred(); gates.push({ ...gate, p }); active++; peak = Math.max(active, peak);
       return gate.promise.finally(() => active--);
     } });
     await ui.flush(); ui.metadata(); await ui.flush(); assert.equal(gates.length, 1);
-    for (let i = 0; i < 9; i++) { assert.ok(gates[i]); gates[i].resolve({success:true}); await ui.flush(); }
-    assert.equal(peak, 1); assert.deepEqual(gates.map(g => g.p.vidIndex), [11,13,14,15,9,8,7,6,5]);
+    for (let i = 0; i < 2; i++) { assert.ok(gates[i]); gates[i].resolve({success:true}); await ui.flush(); }
+    assert.equal(peak, 1); assert.deepEqual(gates.map(g => g.p.vidIndex), [11,13]);
     assert.ok(gates.every(g => g.p.background && g.p.quality === 'auto' && Math.abs(g.p.vidIndex - 10) <= 5));
     assert.ok(ui.windows.every(w => w.episodes.length <= 11)); ui.unmount();
   });

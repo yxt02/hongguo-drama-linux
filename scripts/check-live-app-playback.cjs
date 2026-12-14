@@ -88,11 +88,43 @@ const verifiedCatalogEpisodes = [
   const context = vm.createContext({ require: name => name === 'electron' ? electron : req(name),
     __dirname: root, process, Buffer, URL, Response, Request, Headers, AbortController, setTimeout, clearTimeout,
     console: { log() {}, warn() {}, error() {} } });
-  const decode = filePath => exec(ffmpeg, ['-v', 'error', '-i', filePath, '-t', '3', '-an', '-f', 'null', '-'],
-    { timeout: 20000, maxBuffer: 65536 });
+  const fullDecode = process.env.HONGGUO_FULL_DECODE === '1';
+  const decode = filePath => exec(ffmpeg, ['-v', 'error', '-xerror', '-i', filePath,
+    ...(fullDecode ? ['-map', '0:v:0', '-map', '0:a:0'] : ['-t', '3', '-an']), '-f', 'null', '-'],
+    { timeout: fullDecode ? 120000 : 20000, maxBuffer: 65536 });
   try {
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
     context.registerLocalProtocol(); context.registerStreamProtocol();
+    if (process.env.HONGGUO_LIVE_SEASON === '1') {
+      assert.ok(!lateEpisodes && !process.env.HONGGUO_LIVE_CASES, 'Select only one live test mode');
+      cases = [];
+      for (const [seriesId, title, total, numbers] of [
+        ['7703101760809749528', '魔神人生：弃子问天第二季', 586, [1, 70]],
+        ['7709026424497130521', '社恐的我，被迫闪婚国民女神第四季', 149, [70]],
+        ['7677574199833021502', '误入诡宗成团宠第二季', 97, [70]],
+        ['7657830925253757976', '剑仙归来', 160, [70]],
+      ]) {
+        const select = () => handlers['search-resolve']({}, seriesId, { series_title: title, episode_count: total });
+        let resolved = await select();
+        if (!resolved.success && req('./src/native/playback-device').registrationDelay() > 0 &&
+            /注册失败（请求超时|注册失败（网络连接失败/.test(resolved.error)) {
+          console.log(JSON.stringify({ stage: 'cold-start', passed: false, seriesId, error: resolved.error, retry: true }));
+          resolved = await select();
+        }
+        assert.ok(resolved.success, resolved.error);
+        const catalog = resolved.data;
+        assert.ok(['app', 'app-preload'].includes(catalog.source) && !catalog.stale, 'Expected fresh Hongguo App directory');
+        assert.ok(catalog.total >= total, 'Directory is shorter than the verified search result');
+        assert.equal(catalog.series_id, seriesId);
+        assert.equal(catalog.total, catalog.episodes.length);
+        console.log(JSON.stringify({ stage: 'episode-directory', entry: 'search-resolve', seriesId, total: catalog.total, source: catalog.source }));
+        for (const vidIndex of numbers) {
+          const episode = catalog.episodes[vidIndex - 1];
+          assert.ok(episode && !episode.locked && episode.vid_index === vidIndex);
+          cases.push({ seriesId, vidIndex, vid: episode.vid, contentType: episode.content_type, quality: '1080p', source: 'app' });
+        }
+      }
+    }
     for (const [index, selected] of cases.entries()) {
       const quality = selected.quality || 'auto', requestId = `live-${index}`;
       const sample = { series: selected.seriesId, episode: selected.vidIndex, requestedQuality: quality };
@@ -132,7 +164,7 @@ const verifiedCatalogEpisodes = [
       const range = await protocols[new URL(result.url).protocol.slice(0, -1)](new Request(result.url, { headers: { Range: 'bytes=0-1023' } }));
       assert.equal(range.status, 206); assert.equal((await range.arrayBuffer()).byteLength, 1024);
       console.log(JSON.stringify({ passed: true, stage: 'prepared-media', ...sample, source: entry.mediaSource,
-        width: entry.width, height: entry.height, codec: entry.codec, bytes: entry.size, range: 206, decodedSeconds: 3 }));
+        width: entry.width, height: entry.height, codec: entry.codec, bytes: entry.size, range: 206, decodedSeconds: fullDecode ? 'full' : 3 }));
       await handlers['release-online-play']({}, { streamId: result.streamId });
       context.clearOnlineCache();
       if (compat && (!lateEpisodes || index === 0)) {
@@ -147,7 +179,7 @@ const verifiedCatalogEpisodes = [
         const playback = await protocols['hongguo-local'](new Request(converted.url, { headers: { Range: 'bytes=0-1023' } }));
         assert.equal(playback.status, 206); assert.equal((await playback.arrayBuffer()).byteLength, 1024);
         console.log(JSON.stringify({ passed: true, stage: 'h264-playback', ...sample, source: entry.mediaSource,
-          width: probe.width, height: probe.height, codec: probe.codec_name, decodedSeconds: 3, range: 206 }));
+          width: probe.width, height: probe.height, codec: probe.codec_name, decodedSeconds: fullDecode ? 'full' : 3, range: 206 }));
       }
       const output = path.join(temp, `manual-${index}.mp4`);
       context.liveTask = { id: `live-task-${index}`, type: 'hongguo', status: 'pending', downloadQuality: quality,
@@ -162,6 +194,11 @@ const verifiedCatalogEpisodes = [
         if (verifyRecovery) for (const route of appRoutes) appSource[route] = async () => {
           throw Object.assign(new Error('Simulated empty download refresh'), { code: 'EMPTY_RESPONSE' });
         };
+        if (verifyRecovery) {
+          const recovered = await provider.fetchPlayUrlSingle(selected.vid, selected.seriesId,
+            { quality, force: true, contentType: selected.contentType });
+          assert.ok(recovered.url && recovered.stale, 'Expected recovery from empty refresh');
+        }
         await context.executeHongguoDownload(context.liveTask);
       } finally {
         appRoutes.forEach((route, i) => { appSource[route] = previous[i]; });

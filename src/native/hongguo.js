@@ -1,3 +1,4 @@
+const { firstUsable } = require('./app-routes');
 const { preserveHongguoId } = require('./hongguo-id');
 const axios = require('axios');
 const fs = require('fs');
@@ -85,7 +86,7 @@ const MODEL_BIZ_PARAM = {
 /**
  * API 调用封装
  */
-async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0) {
+async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0, abortSignal) {
   const q = { ...COMMON_QUERY, _rticket: Date.now().toString() };
   for (let i = 0; i < retries; i++) {
     const remaining = deadline ? deadline - Date.now() : timeout;
@@ -93,7 +94,7 @@ async function apiCall(apiPath, body, retries = 3, timeout = 25000, deadline = 0
     const signal = {}; // 供错误信息回溯（HTTP 状态 / 字节数 / CDN logid）
     try {
       const res = await axios.post(API + apiPath, body, {
-        params: q,
+        params: q, signal: abortSignal,
         headers: HEADERS,
         timeout: Math.min(timeout, remaining),
         // 200 + 空 body 时 axios 会解析成 ''，这里统一按原始字节处理便于判断
@@ -179,6 +180,16 @@ async function cachedRequest(key, ttl, load, { force = false, maxStale = 0, canU
   });
   pendingRequests.set(key, request);
   return request;
+}
+
+// Give a just-verified original the usual short reuse window even on slow transfers.
+function markAppMediaSuccess(candidate) {
+  if (candidate?.source !== 'app' || !candidate.url) return;
+  for (const cached of responseCache.values()) {
+    if (cached.value.vid === candidate.vid && cached.value.url === candidate.url) {
+      cached.expires = Date.now() + 30000;
+    }
+  }
 }
 
 function markAppMediaFailure(candidate) {
@@ -369,41 +380,44 @@ function checkDirectoryFailure(error) {
 async function fetchEpisodeListFresh(seriesId, { deadline = Date.now() + 24000 } = {}) {
   const sid = String(seriesId);
   const limit = deadline || Date.now() + 24000;
-  const reasons = [];
   const app = require('./app-source');
-  let retryDetail = false;
-  try {
-    const vd = await app.fetchAppEpisodeList(sid, { deadline: Math.min(limit, Date.now() + 14000) });
-    return parseAppEpisodeDirectory(vd, sid, 'app');
-  } catch (error) {
-    checkDirectoryFailure(error);
-    retryDetail = ['BUSINESS_REJECTED', 'EMPTY_RESPONSE', 'TIMEOUT', 'NETWORK_ERROR'].includes(sourceFailure('app', error).code)
-      && error.code !== 'DEVICE_REGISTRATION_FAILED';
-    reasons.push(`App 详情（${error.code ? sourceFailure('app', error).message : error.message}）`);
-  }
-  try {
+  const failures = [];
+  const detail = async (signal, budget = 18000) => {
+    if (budget === 18000 && require('./playback-device').registrationDelay?.()) budget = 24000;
+    const data = await app.fetchAppEpisodeList(sid, { signal, deadline: Math.min(limit, Date.now() + budget) });
+    return parseAppEpisodeDirectory(data, sid, 'app');
+  };
+  const preload = async signal => {
     const response = await apiCall('/novel/player/multi_video_detail/preload/v1', {
       biz_param: DETAIL_BIZ_PARAM, dr_scene: 'preload', series_id: sid,
-    }, 1, 4500, limit);
+    }, 1, 4500, limit, signal);
     if (response?.code !== 0) throw Object.assign(new Error('备用接口拒绝请求'), { code: 'BUSINESS_REJECTED' });
     return parseAppEpisodeDirectory(response.data?.[sid]?.video_data, sid, 'app-preload');
+  };
+  try {
+    return await firstUsable([detail, preload], {
+      onFailure(error, index) {
+        checkDirectoryFailure(error);
+        failures[index] = error;
+      },
+      mayContinue: () => true,
+    });
   } catch (error) {
-    checkDirectoryFailure(error);
-    const reason = /不一致|不完整/.test(error.message) ? error.message : sourceFailure('app', error).message;
-    reasons.push(`App 目录备用接口（${reason}）`);
-    // A transient detail failure can clear while legacy preload still returns no bytes.
-    if (retryDetail && ['EMPTY_RESPONSE', 'TIMEOUT', 'NETWORK_ERROR'].includes(sourceFailure('app', error).code)
-        && limit - Date.now() >= 1000) {
+    if (!failures[0] || !failures[1]) throw error;
+    const [primary, backup] = failures;
+    if (primary.code !== 'DEVICE_REGISTRATION_FAILED' &&
+        ['BUSINESS_REJECTED', 'EMPTY_RESPONSE', 'TIMEOUT', 'NETWORK_ERROR'].includes(sourceFailure('app', primary).code) &&
+        ['EMPTY_RESPONSE', 'TIMEOUT', 'NETWORK_ERROR'].includes(sourceFailure('app', backup).code) &&
+        limit - Date.now() >= 1000) {
       await new Promise(resolve => setTimeout(resolve, 400));
-      try {
-        const detail = await app.fetchAppEpisodeList(sid, { deadline: Math.min(limit, Date.now() + 6000) });
-        return parseAppEpisodeDirectory(detail, sid, 'app');
-      } catch (retry) {
-        checkDirectoryFailure(retry);
-        const message = /不一致|不完整/.test(retry.message) ? retry.message : sourceFailure('app', retry).message;
-        reasons.push(`App 目录重试（${message}）`);
-      }
+      try { return await detail(undefined, 6000); }
+      catch (retry) { checkDirectoryFailure(retry); failures.push(retry); }
     }
+    const labels = ['App 详情', 'App 目录备用接口', 'App 目录重试'];
+    const reasons = failures.map((item, index) => {
+      const message = /不一致|不完整/.test(item.message) ? item.message : sourceFailure('app', item).message;
+      return `${labels[index]}（${message}）`;
+    });
     throw new Error(`分集目录读取失败：${reasons.join('；')}`);
   }
 }
@@ -506,26 +520,35 @@ async function fetchPlayUrlSingle(vid, sid, options = {}) {
         .sort(([a], [b]) => Number(deferredRoutes.has(a)) - Number(deferredRoutes.has(b)));
       const attempts = [];
       const deadline = Date.now() + 26000;
-      for (const [route, fetchModel] of routes) {
-        try {
-          const result = await fetchModel(String(vid), { quality, preferQuality: true, deadline, contentType });
-          return attempts.length ? { ...result, attempts } : result;
-        } catch (error) {
-          const failure = sourceFailure('app', error);
-          attempts.push({ route, code: failure.code });
-          const canTryNext = error.code !== 'DEVICE_REGISTRATION_FAILED' &&
-            /^(?:EMPTY_RESPONSE|MISSING_MODEL|INVALID_RESPONSE|NO_PLAYABLE_SOURCE|QUALITY_UNAVAILABLE|RESOLUTION_UNKNOWN|UNSUPPORTED_CODEC|TIMEOUT|NETWORK_ERROR|HTTP_(?:408|5\d\d))$/.test(failure.code);
-          if (route === routes.at(-1)[0] || !canTryNext || Date.now() >= deadline) {
-            throw Object.assign(unavailableSources([failure], quality), { attempts });
-          }
+      const requests = routes.map(([, fetchModel]) => async signal => {
+        if (Date.now() >= deadline) throw Object.assign(new Error('取源超时'), { code: 'ETIMEDOUT' });
+        const result = await fetchModel(String(vid), { quality, preferQuality: true, deadline, contentType, signal });
+        if (!result?.url || (result.vid != null && String(result.vid) !== String(vid))) {
+          throw Object.assign(new Error('未返回所选分集'), { code: 'INVALID_RESPONSE' });
         }
+        return result;
+      });
+      let failure;
+      try {
+        const result = await firstUsable(requests, {
+          delay: options.background ? Infinity : 1000,
+          onFailure(error, index) {
+            failure = sourceFailure('app', error);
+            attempts.push({ route: routes[index][0], code: failure.code });
+          },
+          mayContinue: error => !error.locked && error.code !== 'DEVICE_REGISTRATION_FAILED' && Date.now() < deadline &&
+            /^(?:EMPTY_RESPONSE|MISSING_MODEL|INVALID_RESPONSE|NO_PLAYABLE_SOURCE|QUALITY_UNAVAILABLE|RESOLUTION_UNKNOWN|UNSUPPORTED_CODEC|TIMEOUT|NETWORK_ERROR|HTTP_(?:408|5\d\d))$/.test(failure.code),
+        });
+        return attempts.length ? { ...result, attempts } : result;
+      } catch (error) {
+        throw Object.assign(unavailableSources([failure || sourceFailure('app', error)], quality), { attempts });
       }
     }, {
       force: options.force || deferredRoutes.size > 0,
       maxStale: 2 * 60 * 1000,
       // An empty model can be temporary. Keep the existing same-episode/quality
       // URL only if no route reported a denial, limit, or incompatible rendition.
-      canUseStale: error => error.attempts?.some(attempt => attempt.code === 'EMPTY_RESPONSE') &&
+      canUseStale: error => !options.freshOnly && error.attempts?.some(attempt => attempt.code === 'EMPTY_RESPONSE') &&
         error.attempts.every(attempt => ['EMPTY_RESPONSE', 'MISSING_MODEL'].includes(attempt.code)),
     });
   } catch (error) {
@@ -991,6 +1014,7 @@ module.exports = {
   resolveSeriesId,
   fetchEpisodeList,
   fetchPlayUrlSingle,
+  markAppMediaSuccess,
   markAppMediaFailure,
   deriveKey,
   decryptMp4File,

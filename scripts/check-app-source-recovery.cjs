@@ -9,7 +9,7 @@ const sourcePath = path.resolve(__dirname, '../src/native/app-source.js');
 const source = fs.readFileSync(sourcePath, 'utf8');
 const vid = '7700946421087751193';
 
-function load(axios, { realDevice = false, getPlaybackDevice, now } = {}) {
+function load(axios, { realDevice = false, getPlaybackDevice, registrationDelay, now } = {}) {
   const module = { exports: {} };
   const context = vm.createContext({
     module,
@@ -19,7 +19,7 @@ function load(axios, { realDevice = false, getPlaybackDevice, now } = {}) {
       if (name === './sm3') return require('../src/native/sm3');
       if (name === './playback-v5') return require('../src/native/playback-v5');
       if (name === './download-quality') return require('../src/native/download-quality');
-      if (name === './playback-device') return getPlaybackDevice ? { getPlaybackDevice } : realDevice ? require('../src/native/playback-device')
+      if (name === './playback-device') return getPlaybackDevice ? { getPlaybackDevice, registrationDelay } : realDevice ? require('../src/native/playback-device')
         : { getPlaybackDevice: async () => ({ device_id: '1000000000000001', iid: '1000000000000002', cdid: 'fixture' }) };
       if (name === 'axios') return axios;
       return require(name);
@@ -246,9 +246,19 @@ function checkPlaybackV5Envelope() {
     slowCalls++;
     assert.ok(config.timeout > 11000, 'slow initial registration must not consume the model budget');
     return inlineResponse([plain]);
-  }, { now: () => clock, getPlaybackDevice: async () => { clock += 7900; return identities[0]; } });
+  }, { now: () => clock, getPlaybackDevice: async () => { clock += 11900; return identities[0]; } });
   assert.equal((await slowRegistration.fetchAppPlayUrl(vid)).url, plain.main_url);
   assert.equal(slowCalls, 1);
+  let sessionCalls = 0;
+  const recovering = load(async () => inlineResponse([plain]), {
+    registrationDelay: () => 5,
+    getPlaybackDevice: async () => {
+      if (++sessionCalls === 1) throw Object.assign(new Error('cooldown'), { registrationFailure: 'TIMEOUT' });
+      return identities[0];
+    },
+  });
+  assert.equal((await recovering.fetchAppPlayUrl(vid, { deadline: Date.now() + 20000 })).url, plain.main_url);
+  assert.equal(sessionCalls, 2, 'retry after a cached transport failure expires');
   const hosts = [];
   const alternate = load(async config => {
     hosts.push(new URL(config.url).hostname);
@@ -296,7 +306,7 @@ function checkPlaybackV5Envelope() {
       registrations++;
       assert.equal(config.method, 'POST');
       assert.ok(Buffer.isBuffer(config.data));
-      assert.ok(config.timeout > 0 && config.timeout <= 8000);
+      assert.ok(config.timeout > 0 && config.timeout <= 12000);
       return { status: 200, headers: {}, data: '{"device_id_str":"9007199254740993","install_id_str":"9007199254741993","device_token":"synthetic-unused-token"}' };
     }
     modelCalls++;

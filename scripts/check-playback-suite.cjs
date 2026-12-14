@@ -10,6 +10,7 @@ const checks = [
   "check-proxy-modes.cjs",
   "check-app-catalog.cjs",
   "check-app-source-recovery.cjs",
+  "check-app-routes.cjs",
   "check-hls-space.cjs",
   "check-web-media-guard.cjs",
   "check-hongguo-identity.cjs",

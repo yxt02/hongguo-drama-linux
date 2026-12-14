@@ -10,17 +10,29 @@ const deferred = () => { let resolve; const promise = new Promise(r => resolve =
   assert.equal(ui.button('看完自动删'), undefined);
   assert.equal(ui.button('兼容模式'), undefined);
   const prefetched = ui.prepares.filter(p => p.prefetch);
-  assert.equal(prefetched.length, 10);
-  assert.deepEqual(prefetched.map(p => p.vidIndex), [11, 12, 13, 14, 15, 9, 8, 7, 6, 5]);
+  assert.equal(prefetched.length, 2);
+  assert.deepEqual(prefetched.map(p => p.vidIndex), [11, 12]);
   assert.ok(ui.prepares.every(p => p.disk && p.quality === 'auto'));
   assert.ok(ui.windows.every(w => w.episodes.length <= 11));
   assert.ok(prefetched.every(p => ui.releases.some(r => r.requestId === p.requestId)), 'finished prefetch must release its session');
   ui.find(n => n.type === 'video').props.onTimeUpdate({ currentTarget: ui.media }); await ui.flush();
-  assert.equal(ui.prepares.filter(p => p.prefetch).length, 10, 'time events must not duplicate downloads');
+  assert.equal(ui.prepares.filter(p => p.prefetch).length, 2, 'time events must not duplicate downloads');
   ui.episode(16); await ui.flush(); ui.metadata(); await ui.flush(); await ui.flush();
   assert.deepEqual(ui.windows.at(-1).episodes.map(e => e.vidIndex), [11,12,13,14,15,16,17,18,19,20]);
   ui.unmount();
   console.log('PASS window radius, future-first order, legacy setting migration and session release');
+
+  const storage = new Map([['hongguo:prefetch-count', '0']]);
+  const off = mount({ episodeCount: 12, props: target(3), storage });
+  await off.flush(); off.metadata(); await off.flush();
+  assert.equal(off.prepares.filter(p => p.prefetch).length, 0);
+  off.find(n => n.props['aria-label'] === '预加载集数').props.onChange({ target: { value: '3' } });
+  await off.flush();
+  off.find(n => n.type === 'video').props.onTimeUpdate({ currentTarget: off.media });
+  await off.flush(); await off.flush();
+  assert.equal(storage.get('hongguo:prefetch-count'), '3');
+  assert.deepEqual(off.prepares.filter(p => p.prefetch).map(p => p.vidIndex), [4,5,6]);
+  off.unmount();
 
   const gates = new Map(); let active = 0, peak = 0;
   const bounded = mount({ episodeCount: 20, props: target(10), prepare: p => {

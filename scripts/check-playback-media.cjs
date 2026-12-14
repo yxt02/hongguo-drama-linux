@@ -32,6 +32,21 @@ const h = load();
   assert.equal(refreshed.success,true);assert.equal(h.metrics.transfers,2);
   const rebuilt = await h.handlers['transcode-for-playback']({}, {seriesId:'S',vid:'v1',vidIndex:1,requestId:'new-original',quality:'auto'});
   assert.equal(rebuilt.success,true);assert.notEqual(rebuilt.cached,true,'a replacement original must invalidate its compatibility copy');
+  const retried = await h.handlers['transcode-for-playback']({}, {
+    seriesId:'S',vid:'v1',vidIndex:1,requestId:'manual-retry',quality:'auto',force:true,refreshSource:true
+  });
+  assert.equal(retried.success,true,retried.error);
+  assert.equal(h.metrics.transfers,3,'manual reconnect must fetch new bytes even in compatibility mode');
+  const replay = await h.handlers['prepare-online-play']({}, {
+    disk:true,seriesId:'S',vid:'v1',vidIndex:1,requestId:'replay',quality:'auto'
+  });
+  assert.equal(replay.success,true,replay.error);
+  assert.equal(h.metrics.transfers,3,'reuse the newly refreshed original after compatibility playback');
+  const again = await h.handlers['transcode-for-playback']({}, {
+    seriesId:'S',vid:'v1',vidIndex:1,requestId:'again',quality:'auto'
+  });
+  assert.equal(again.cached,true,'the new compatibility copy must match the new original');
+  await h.handlers['release-online-play']({}, {streamId:replay.streamId});
   await h.handlers['release-online-play']({}, {streamId:refreshed.streamId});
   console.log('PASS real HEVC disk cache, H264 conversion, full decode, visible pixels, cache reuse and source replacement');
   await h.handlers['release-online-play']({}, {streamId:prepared.streamId}); h.context.clearOnlineCache();

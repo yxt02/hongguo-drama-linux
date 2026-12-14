@@ -46,6 +46,12 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
   const [detail, setDetail] = useState(null); // { series_title, episodes: [...], total, completedCount }
   const [currentIndex, setCurrentIndex] = useState(1);
   const [autoNext, setAutoNext] = useState(true);
+  const [prefetchCount, setPrefetchCount] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('hongguo:prefetch-count');
+      return /^[0-5]$/.test(saved) ? Number(saved) : 2;
+    } catch { return 2; }
+  });
   const [autoAdvancing, setAutoAdvancing] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [downloadQuality, setDownloadQuality] = useState('auto');
@@ -485,7 +491,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
 
   /** 转码当前集为 H.264 后播放（解决本机无法解码 HEVC 的黑屏问题） */
   const startCompatPlay = useCallback(
-    async (vidIndex, force = false, learnSeries = false) => {
+    async (vidIndex, force = false, learnSeries = false, refreshSource = false) => {
       const ep = episodes.find((e) => e.vid_index === vidIndex);
       if (!ep || ep.locked) return;
       const request = { requestId: crypto.randomUUID(), seriesId: String(activeSeriesId), vidIndex, quality: mediaQualityRef.current, version: mediaVersion.current };
@@ -514,7 +520,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
           vidIndex,
           vid: ep.vid,
           filePath: onlineSourceRef.current === `${activeSeriesId}:${vidIndex}` ? null : ep.savePath || null,
-          force,
+          force, refreshSource,
           quality: request.quality,
         });
         if (compatRequestRef.current !== request || request.version !== mediaVersion.current) return;
@@ -673,7 +679,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
         if (seriesCompatRef.current.seriesId === String(activeSeriesId) && seriesCompatRef.current.enabled) {
           releaseOnline();
           setOnlineProgress(null);
-          startCompatPlay(vidIndex);
+          startCompatPlay(vidIndex, force, false, force);
           return;
         }
         const res = await window.electronAPI.prepareOnlinePlay({
@@ -845,7 +851,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
       || media.element !== video || (video.currentSrc && video.currentSrc !== videoSrc)) return;
     const quality = stateRef.current.downloadQuality;
     const compat = seriesCompatRef.current.seriesId === String(activeSeriesId) && seriesCompatRef.current.enabled;
-    const token = activeSeriesId + ':' + currentIndex + ':' + quality + ':' + compat;
+    const token = [activeSeriesId, currentIndex, quality, compat, prefetchCount].join(':');
     if (prefetchWindowRef.current === token) return;
     prefetchWindowRef.current = token;
     const payload = cacheWindowPayload(currentIndex, quality);
@@ -856,10 +862,9 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
       window.electronAPI.releaseOnlinePlay({ requestId: request.requestId }).catch(() => {});
     }
     prefetchQueueRef.current = [];
-    const candidates = episodes.filter(e => e.vid && !e.locked && e.vid_index !== currentIndex
-      && Math.abs(e.vid_index - currentIndex) <= 5 && (compat || !(quality === 'auto' && e.status === 'completed' && e.fileUrl)))
-      .sort((a, b) => (a.vid_index < currentIndex) - (b.vid_index < currentIndex)
-        || Math.abs(a.vid_index - currentIndex) - Math.abs(b.vid_index - currentIndex));
+    const candidates = episodes.filter(e => e.vid && !e.locked && e.vid_index > currentIndex
+      && e.vid_index <= currentIndex + 5 && (compat || !(quality === 'auto' && e.status === 'completed' && e.fileUrl)))
+      .sort((a, b) => a.vid_index - b.vid_index).slice(0, prefetchCount);
     window.electronAPI.setPlaybackWindow(payload).then(result => {
       if (prefetchWindowRef.current !== token || result?.success === false) return;
       prefetchQueueRef.current = candidates.map(e => ({ requestId: crypto.randomUUID(), key: e.vid + ':' + quality,
@@ -1237,7 +1242,7 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
           <h2>我的剧库</h2>
         </div>
         <div className="player-header-right" id="player-management">
-          <p className="player-download-quality-hint" id="player-download-quality-hint">画质设置同步用于播放、缓存和新下载。自动缓存前后各 5 集。</p>
+          <p className="player-download-quality-hint" id="player-download-quality-hint">画质设置同步用于播放、缓存和新下载。仅提前缓存后续剧集，已缓存内容最多保留前后各 5 集。</p>
           <span className="player-stat">已下载 {playableCount} / {episodes.length || 0} 集</span>
 
 
@@ -1261,6 +1266,20 @@ function Player({ target, onNavigate, onSeriesSelected, active = true, portrait 
             <Layers size={15} />
             连播 {autoNext ? '开' : '关'}
           </button>
+          <label className="player-download-quality">
+            <span>预加载</span>
+            <select className="input-field" aria-label="预加载集数" value={prefetchCount}
+              onChange={event => {
+                const count = Number(event.target.value);
+                releasePrefetch();
+                setPrefetchCount(count);
+                try { window.localStorage.setItem('hongguo:prefetch-count', String(count)); }
+                catch { showToast('预加载设置仅本次有效'); }
+              }}>
+              <option value={0}>关闭</option>
+              {[1, 2, 3, 4, 5].map(count => <option value={count} key={count}>后 {count} 集</option>)}
+            </select>
+          </label>
           <label className="player-download-quality">
             <span>清晰度</span>
             <select className="input-field" value={downloadQuality} disabled={qualityLoading}

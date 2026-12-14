@@ -60,7 +60,7 @@ async function registerPlaybackDevice(requestJson) {
                     'x-ss-stub': crypto.createHash('md5').update(data).digest('hex').toUpperCase(),
                 },
                 data,
-            }, Date.now() + 8000, AbortSignal.timeout(8000));
+            }, Date.now() + 12000, AbortSignal.timeout(12000));
             const device_id = responseId(response, 'device_id');
             const iid = responseId(response, 'install_id');
             if (Number(response?.code ?? response?.Code ?? 0) !== 0) throw Object.assign(new Error('Registration rejected'), { code: 'BUSINESS_REJECTED' });
@@ -105,4 +105,8 @@ function getPlaybackDevice(requestJson, rejectedDevice) {
     return registration;
 }
 
-module.exports = { getPlaybackDevice, registerPlaybackDevice };
+// Let a subsequent foreground request wait out the existing cooldown instead
+// of replaying a cached network failure through every App route.
+function registrationDelay() { return Math.max(0, retryAfter - Date.now()); }
+
+module.exports = { getPlaybackDevice, registerPlaybackDevice, registrationDelay };

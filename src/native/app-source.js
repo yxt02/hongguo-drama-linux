@@ -7,7 +7,7 @@
 // Crypto tables and SDK protocol constants below are not user credentials.
 const crypto = require('node:crypto');
 const { gzipSync } = require('node:zlib');
-const { getPlaybackDevice } = require('./playback-device');
+const { getPlaybackDevice, registrationDelay } = require('./playback-device');
 const { signPlaybackV5 } = require('./playback-v5');
 const sm3 = require('./sm3');
 const { normalizeDownloadQuality, meetsDownloadQuality } = require('./download-quality');
@@ -346,7 +346,7 @@ async function requestJson(url, options, deadline, signal) {
     for (let redirects = 0; redirects < 4; redirects++) {
         url = checkedUrl(url, ['fqnovel.com', 'snssdk.com']);
         const timeout = deadline - Date.now();
-        if (timeout <= 0) throw Object.assign(new Error('App 片源请求超时'), { code: 'ETIMEDOUT' });
+        if (signal.aborted || timeout <= 0) throw Object.assign(new Error('App 片源请求超时'), { code: 'ETIMEDOUT' });
         let response;
         try {
             response = await axios({
@@ -385,18 +385,37 @@ async function requestJson(url, options, deadline, signal) {
     throw Object.assign(new Error('App 片源跳转次数过多'), { code: 'SECURITY_BLOCKED' });
 }
 
-async function fetchAppEpisodeList(seriesId, { deadline = Date.now() + 14000 } = {}) {
+async function playbackSession(deadline, signal) {
+    const cooling = registrationDelay?.() > 0;
+    try { return await getPlaybackDevice(requestJson); }
+    catch (error) {
+        if (!cooling || !['TIMEOUT', 'NETWORK_ERROR'].includes(error.registrationFailure)) throw error;
+        const wait = registrationDelay();
+        if (!deadline || deadline - Date.now() < wait + 13000) throw error;
+        await require('node:timers/promises').setTimeout(wait, undefined, { signal });
+        signal?.throwIfAborted();
+        return getPlaybackDevice(requestJson);
+    }
+}
+
+function routeSignal(deadline, parent) {
+    const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+    return parent ? AbortSignal.any([parent, timeout]) : timeout;
+}
+
+async function fetchAppEpisodeList(seriesId, { deadline = Date.now() + 18000, signal: parent } = {}) {
     const sid = String(seriesId);
     if (!/^\d{1,30}$/.test(sid)) throw new Error('剧集编号无效');
     if (deadline <= Date.now()) throw Object.assign(new Error('App 详情请求超时'), { code: 'ETIMEDOUT' });
-    const identity = await getPlaybackDevice(requestJson);
+    const identity = await playbackSession(deadline, parent);
+    parent?.throwIfAborted();
     // App detail request from jackotom/hongguo-drama v8.5.
     const signed = signCurrentAppRequest(identity, VIDEO_DETAIL_API, {
         series_id: sid,
         biz_param: { caller_scene: 'single_col', detail_page_version: 0, from_video_id: '',
             need_all_video_definition: false, need_mp4_align: false, source: 4, video_id_type: 1 },
     });
-    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+    const signal = routeSignal(deadline, parent);
     const response = await requestJson(signed.url, {
         method: signed.method, headers: signed.headers, data: signed.body, preserveEpisodeIds: true,
     }, deadline, signal);
@@ -417,10 +436,10 @@ async function fetchAppPlayUrl(vid, options = {}) {
         biz_param: { detail_page_version: 0, device_level: 3, disable_digg_stat: false, need_all_video_definition: true, need_mp4_align: false, use_os_player: false, use_server_dns: false, video_platform: 1024 },
         mixed_video_id_map: { [contentType]: [vid] },
     });
-    let identity = await getPlaybackDevice(requestJson);
-    // Registration has its own 8s budget; it must not consume the model request budget.
+    let identity = await playbackSession(options.deadline, options.signal);
+    // Registration has its own 12s budget; it must not consume the model request budget.
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 12000);
-    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+    const signal = routeSignal(deadline, options.signal);
     let response;
     for (let attempt = 0; attempt < 2; attempt++) {
         const signed = playbackRequest(payload, identity, attempt ? 'api5-normal-hl.fqnovel.com' : new URL(VIDEO_API).hostname);
@@ -468,11 +487,11 @@ async function fetchVideoTabModel(vid, options, upstream) {
     normalizeDownloadQuality(options.quality);
     vid = String(vid || '');
     if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
-    const identity = await getPlaybackDevice(requestJson);
+    const identity = await playbackSession(options.deadline, options.signal);
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 7000);
     const [primary, alternate] = VIDEO_TAB_HOSTS;
     if (upstream) return readSignedAppModel(videoTabRequest(identity, vid, primary, true), vid, options,
-        Math.min(deadline, Date.now() + 4000), 'app-video-tab-upstream');
+        deadline, 'app-video-tab-upstream');
     try {
         return await readSignedAppModel(videoTabRequest(identity, vid, primary), vid, options,
             Math.min(deadline, Date.now() + 4000), 'app-video-tab');
@@ -480,7 +499,7 @@ async function fetchVideoTabModel(vid, options, upstream) {
         const transient = ['EMPTY_RESPONSE', 'ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'ENOTFOUND',
             'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH'].includes(error.code)
             || (error.status >= 500 && error.status < 600);
-        if (!transient || deadline - Date.now() < 500) throw error;
+        if (options.signal?.aborted || !transient || deadline - Date.now() < 500) throw error;
         return readSignedAppModel(videoTabRequest(identity, vid, alternate), vid, options, deadline, 'app-video-tab');
     }
 }
@@ -489,7 +508,7 @@ async function fetchSignedAppModel(vid, options, endpoint, timeout, sourceProvid
     normalizeDownloadQuality(options.quality);
     vid = String(vid || '');
     if (!/^\d{1,30}$/.test(vid)) throw new Error('分集编号无效');
-    const identity = await getPlaybackDevice(requestJson);
+    const identity = await playbackSession(options.deadline, options.signal);
     const deadline = Math.min(options.deadline ?? Infinity, Date.now() + timeout);
     const contentType = options.contentType === '1001' ? '1001' : '1004';
     const signed = currentPlaybackRequest(identity, vid, endpoint, contentType);
@@ -497,7 +516,7 @@ async function fetchSignedAppModel(vid, options, endpoint, timeout, sourceProvid
 }
 
 async function readSignedAppModel(signed, vid, options, deadline, sourceProvider) {
-    const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+    const signal = routeSignal(deadline, options.signal);
     const contentType = options.contentType === '1001' ? '1001' : '1004';
     const response = await requestJson(signed.url, { method: signed.method, headers: signed.headers, data: signed.body }, deadline, signal);
     if (Number(response.code ?? response.Code ?? 0) !== 0) {
@@ -591,7 +610,7 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
             ? Math.min(row.width, row.height) === Math.min(best.width, best.height) && row.width * row.height === best.width * best.height
             : row.pixels === best.pixels)
         : rows;
-    for (const selected of selectedRows) {
+    for (const [rendition, selected] of selectedRows.entries()) {
         try {
             const spade = selected.item.spade_a || selected.item.encrypt_info?.spade_a;
             const encrypted = selected.item.encrypt_info?.encrypt ?? selected.item.encrypt;
@@ -612,7 +631,7 @@ function parsePlaybackStreams(info, vid, options, inline, requireEncryptionMetad
                     const identity = `${url}:${contentKey || ''}`;
                     if (seen.has(identity)) continue;
                     seen.add(identity);
-                    variants.push({ url, contentKey, codec: selected.codec === 'bytevc1' ? 'hevc' : selected.codec, source: 'app', vid,
+                    variants.push({ url, contentKey, rendition, codec: selected.codec === 'bytevc1' ? 'hevc' : selected.codec, source: 'app', vid,
                         // App video CDN rejects browser Referer headers (HTTP 403).
                         userAgent: options.current ? 'okhttp/4.12.0' : inline ? PLAYBACK_UA : VIDEO_UA,
                         sourceProvider: options.sourceProvider || 'app-legacy',

@@ -98,7 +98,7 @@ test('binary request decrypts to authenticated gzip JSON with the fixed anonymou
     assert.equal(url, endpoint);
     assert.equal(options.method, 'POST');
     assert.ok(Buffer.isBuffer(options.data), 'send raw binary, not base64 text');
-    assert.ok(deadline >= started + 8000 && deadline <= Date.now() + 8000);
+    assert.ok(deadline >= started + 12000 && deadline <= Date.now() + 12000);
     assert.ok(signal instanceof AbortSignal);
     assert.equal(signal.aborted, false);
     assert.equal(options.headers['Content-Type'], 'application/octet-stream;tt-data=a');
